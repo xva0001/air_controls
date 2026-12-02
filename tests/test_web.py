@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import base64
+
+import cv2
+import numpy as np
 from fastapi.testclient import TestClient
 
 from aircanvas.web.server import create_app
@@ -61,3 +65,32 @@ def test_websocket_demo_seek_produces_tracking():
                     found = True
                     break
         assert found
+
+
+def test_websocket_gesture_input_gate_and_frame_ack():
+    client = TestClient(create_app())
+    with client.websocket_connect("/ws") as websocket:
+        websocket.receive_json()
+        websocket.receive_json()
+        websocket.send_json({"type": "hello", "config": {"gesture_input": False}})
+        configured = websocket.receive_json()
+        assert configured["type"] == "configured"
+        state = websocket.receive_json()
+        assert state["state"]["gesture_input"] is False
+
+        frame = np.zeros((120, 160, 3), dtype=np.uint8)
+        ok, buffer = cv2.imencode(".jpg", frame)
+        assert ok
+        image = "data:image/jpeg;base64," + base64.b64encode(buffer.tobytes()).decode("ascii")
+        websocket.send_json({"type": "frame", "id": 42, "image": image})
+        acknowledged = False
+        for _ in range(20):
+            message = websocket.receive_json()
+            if message["type"] == "error":
+                continue
+            if message["type"] == "state" and message.get("frame_id") == 42:
+                acknowledged = True
+                assert message["state"]["gesture_input"] is False
+                assert message["state"]["hand"]["visible"] is False
+                break
+        assert acknowledged

@@ -9,13 +9,13 @@ This document defines how AirCanvas was verified and how to reproduce the checks
 | Item | Value |
 | --- | --- |
 | OS | Windows 11 (build environment) |
-| Python | **global 3.15.1** for the full 52-test suite and final camera run |
+| Python | **global 3.15.1** for the full 66-test suite and final camera run |
 | Desktop | PySide6 6.12.0, Qt offscreen for screenshots |
 | Vision | MediaPipe Tasks 1.2.0, OpenCV 5.0.0 (contrib, CSRT) |
 | Web | FastAPI 0.162, Uvicorn 0.54, Chromium 156 |
 | Display | 1480×920 desktop/web, 390×844 responsive |
 | Camera | Physical webcam present; the agent sandbox blocked device access. Validated unconfined with global Python 3.15.1 (MSMF 1280×720). Simulated feed + real hand image + synthetic MediaStream also used. |
-| Automated suite | 52 tests, all passing |
+| Automated suite | 66 tests, all passing |
 
 The configuration file and caches for tests are redirected to `.cache/` so tests do not modify a user's real profile.
 
@@ -41,7 +41,7 @@ Do **not** run plain `pytest` from the repository root in a constrained sandbox 
 Expected result:
 
 ```
-52 passed
+66 passed
 ```
 
 ### 2.2 Test inventory
@@ -52,10 +52,11 @@ Expected result:
 | `tests/test_hand_models.py` | 4 | Hand-backend config validation, three-backend catalog, actionable missing-dependency reasons, injected-backend session path |
 | `tests/test_shapes.py` | 9 | Closed circles, open arcs, overshoot, tiny scribbles, engine correction, auto-shape disable, clear/undo, loop selection acquire and reject |
 | `tests/test_gestures.py` | 11 | All six synthetic poses, pinch precedence, fist vs pinch at high sensitivity, stabiliser noise rejection, hold duration, hand-loss reset |
-| `tests/test_mapping.py` | 6 | Navigation hold + accidental prevention, page swipe, cooldown/re-arm, mouse drag/click/release, right-click hold, disable release |
+| `tests/test_mapping.py` | 10 | Navigation hold + accidental prevention, page swipe, cooldown/re-arm, mouse drag/click/release, right-click hold, disable release, flicker re-arm, tremor freeze, pose-swap stability, edge-reach mapping |
 | `tests/test_tracking.py` | 5 | Moving object tracking, occlusion + recovery, out-of-view termination, manual removal, maximum markers |
-| `tests/test_session.py` | 8 | Screen draw through shared session, shape correction on/off, custom draw pose, mouse events, navigation action, mirror tracking, mirror annotations preserved per surface, safe no-hand state |
-| `tests/test_web.py` | 3 | Health/index, WebSocket manual drawing into shared engine, demo seek produces tracking |
+| `tests/test_session.py` | 12 | Screen draw through shared session, shape correction on/off, custom draw pose, mouse events, navigation action, mirror tracking, mirror annotations preserved per surface, safe no-hand state, gesture-input gate with mouse fallback, mouse rejection while gestures are available, draw-start settle |
+| `tests/test_web.py` | 4 | Health/index, WebSocket manual drawing into shared engine, demo seek produces tracking, gesture-input gate + frame acknowledgement |
+| `tests/test_hand_selection.py` | 5 | Two-hand lock under score swaps, confirmed switching, dominant-hand preference, brief dropout grace, relabelled single hand |
 | `tests/test_desktop_smoke.py` | 1 | Creates the PySide6 window offscreen, renders mirror + screen demos, grabs both, closes cleanly |
 
 `tests/test_curr_cam.py` is the user's manual OpenCV preview window. It is preserved but listed in `tests/conftest.py`'s `collect_ignore`, so pytest does not launch a blocking GUI loop.
@@ -146,6 +147,8 @@ A marker should perform these checks on a machine with a webcam. Use `--demo` wh
 - [ ] Smart shapes off leaves new loops freehand.
 - [ ] Undo/redo restores corrected strokes; clear is reversible with `Ctrl+Z`.
 - [ ] Brush colours and sizes apply to the next stroke.
+- [ ] The mouse guide shows a brush ring, coordinate readout and full-surface axis lines.
+- [ ] `G` toggles gesture input; the inspector shows GESTURE OFF and the mouse can draw in Mouse/Navigate when no hand is available.
 - [ ] Canvas ↔ Desktop environment switch opens the transparent overlay and its toolbar.
 - [ ] Overlay draws over another app; canvas clicks pass through; toolbar Undo/Clear/Exit works.
 
@@ -153,9 +156,15 @@ A marker should perform these checks on a machine with a webcam. Use `--demo` wh
 
 - [ ] Navigate tool: ordinary hand movement does not fire.
 - [ ] Open palm + hold + directional swipe fires exactly once; cooldown prevents repeats.
-- [ ] Two-finger left/right gives previous/next page.
+- [ ] Small palm jitter immediately after the hold does not fire; a direction must agree for two frames.
+- [ ] `Edge reach` makes the canvas corners reachable without pushing the hand to the camera edge.
+- [ ] `Pose settle` reduces stray dots/clicks when moving between poses.
+- [ ] Three-finger left/right gives previous/next page; two fingers still right-clicks in the Mouse tool.
 - [ ] System navigation off shows feedback only; on (with consent) sends the shortcut.
 - [ ] Mouse tool: cursor follows hand; pinch click/drag; two-finger hold right-click; release ends drag.
+- [ ] Toggle gesture input with `G`; the pointer disappears and the mouse can draw in Mouse/Navigate tools.
+- [ ] Pinch rapidly twice within 160 ms: only one click fires (click re-arm).
+- [ ] With two hands in view, keep one still; the pointer stays with it and the inspector reports `2 hands · locked …`.
 - [ ] Switching tools or modes never leaves the OS left button held.
 - [ ] Consent dialog appears before enabling OS mouse/navigation; Cancel reverts the switch.
 
@@ -273,7 +282,7 @@ These are indicative single-machine measurements, not a benchmark across hardwar
 
 **Pass criteria used here**
 
-- All 52 automated tests pass.
+- All 66 automated tests pass.
 - Both interfaces render the screen and mirror demos without JavaScript/Qt exceptions.
 - Shared-core tests prove drawing/tracking are not duplicated.
 - No OS control is reachable from a browser session.

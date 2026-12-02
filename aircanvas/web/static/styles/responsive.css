@@ -32,6 +32,10 @@
   .mode-tab { padding-inline: 8px; }
   .mode-tab .icon { display: none; }
   .topbar > .pill { display: none; }
+  .topbar > #cameraPill { display: inline-flex; padding-inline: 7px; }
+  #cameraPill span:last-child { display: none; }
+  .topbar > #gestureToggle { display: inline-flex; }
+  #gestureToggle span { display: none; }
   .connection span:last-child { display: none; }
   .workspace { display: block; padding: 8px 8px 6px; height: calc(100% - 98px); }
   .center-column { height: 100%; }

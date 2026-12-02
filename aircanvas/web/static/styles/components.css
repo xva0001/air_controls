@@ -18,7 +18,7 @@
   border-radius: 11px; border: 1px solid var(--border);
   background: rgba(29, 25, 21, .96); box-shadow: 0 14px 40px rgba(0,0,0,.4);
   color: var(--text); font-size: 10px; line-height: 1.4; text-align: left;
-  z-index: 20; backdrop-filter: blur(8px);
+  z-index: 20; backdrop-filter: blur(8px); pointer-events: none;
 }
 .toast::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--mint); flex: 0 0 auto; }
 .toast[data-tone="warning"]::before { background: var(--amber); }

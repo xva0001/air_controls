@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -109,22 +110,13 @@ def _normalise_keypoints(
     return observations
 
 
-def _best(observations: list[HandObservation], dominant_hand: str) -> HandObservation | None:
-    if not observations:
-        return None
-    preferred = (dominant_hand or "auto").lower()
-    if preferred in ("left", "right"):
-        labelled = [hand for hand in observations if hand.handedness.lower() == preferred]
-        if labelled:
-            observations = labelled
-    return max(observations, key=lambda hand: hand.score)
-
-
 class HandLandmarkBackend:
     """Interface implemented by all hand landmark providers."""
 
     key = "base"
     label = "Hand model"
+    # Populated by providers so the session can describe a multi-hand choice.
+    selection: dict[str, Any] = {}
 
     def status(self) -> BackendStatus:
         return BackendStatus(self.key, self.label, available=False, reason="Not implemented")
@@ -221,10 +213,14 @@ class RTMPoseHandBackend(HandLandmarkBackend):
         detector_path: str = "",
         device: str = "auto",
     ) -> None:
+        from .gestures import HandSelectionInfo, HandSelector
+
         self.model_path = model_path.strip()
         self.detector_path = detector_path.strip()
         self.device = device
         self._hand: Any = None
+        self._selector = HandSelector()
+        self.selection = HandSelectionInfo().to_dict()
 
     @classmethod
     def probe(cls, model_path: str = "", detector_path: str = "", device: str = "auto") -> BackendStatus:
@@ -284,16 +280,23 @@ class RTMPoseHandBackend(HandLandmarkBackend):
             keypoints, scores = self._hand(frame_bgr)
         except Exception as exc:
             raise RuntimeError(f"RTMPose-Hand inference failed: {exc}") from exc
+        now_value = time.time() if now is None else float(now)
         if keypoints is None or len(keypoints) == 0:
+            self._selector.select([], now_value, dominant_hand)
+            self.selection = self._selector.info.to_dict()
             return None
         height, width = frame_bgr.shape[:2]
         observations = _normalise_keypoints(np.asarray(keypoints), np.asarray(scores), width, height)
         for observation in observations:
-            observation.timestamp = 0.0 if now is None else now
-        return _best(observations, dominant_hand)
+            observation.timestamp = now_value
+        chosen = self._selector.select(observations, now_value, dominant_hand)
+        self.selection = self._selector.info.to_dict()
+        return chosen
 
     def close(self) -> None:
         self._hand = None
+        self._selector.reset()
+        self.selection = self._selector.info.to_dict()
 
 
 class YOLOPoseBackend(HandLandmarkBackend):
@@ -309,9 +312,13 @@ class YOLOPoseBackend(HandLandmarkBackend):
     label = "YOLO Pose (21-kp)"
 
     def __init__(self, model_path: str = "", device: str = "auto") -> None:
+        from .gestures import HandSelectionInfo, HandSelector
+
         self.model_path = model_path.strip()
         self.device = device
         self._model: Any = None
+        self._selector = HandSelector()
+        self.selection = HandSelectionInfo().to_dict()
 
     @classmethod
     def probe(cls, model_path: str = "", device: str = "auto") -> BackendStatus:
@@ -387,12 +394,17 @@ class YOLOPoseBackend(HandLandmarkBackend):
                     confidence = confidence.cpu().numpy()
                 confidence = np.asarray(confidence)
             observations.extend(_normalise_keypoints(xy, confidence, width, height))
+        now_value = time.time() if now is None else float(now)
         for observation in observations:
-            observation.timestamp = 0.0 if now is None else now
-        return _best(observations, dominant_hand)
+            observation.timestamp = now_value
+        chosen = self._selector.select(observations, now_value, dominant_hand)
+        self.selection = self._selector.info.to_dict()
+        return chosen
 
     def close(self) -> None:
         self._model = None
+        self._selector.reset()
+        self.selection = self._selector.info.to_dict()
 
 
 def backend_catalog(config: AppConfig | None = None) -> list[BackendStatus]:

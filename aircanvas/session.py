@@ -110,9 +110,19 @@ class InteractionSession:
         self._pending_events: list[UiEvent] = []
         self._event_counter = 0
         self._stroke_target: DrawingEngine | None = None
+        self._manual_drawing = False
         self._selection_cooldown_until = 0.0
         self._selection_requires_release = False
         self._last_pinch = False
+        self._last_track_remove_at = -999.0
+        self._hand_selection: dict[str, Any] = {
+            "count": 0,
+            "locked": False,
+            "switching": False,
+            "handedness": "",
+            "label": "No hands",
+        }
+        self._last_filtered_pointer: Point | None = None
         self._previous_statuses: dict[int, str] = {}
         self._stats = SessionStats()
         self._last_process_s: float | None = None
@@ -170,6 +180,8 @@ class InteractionSession:
             self.config.mode = mode
             self._pointer_smoother.reset()
             self._pointer.visible = False
+            self._last_filtered_pointer = None
+            self._last_pinch = False
             self._status_message = "Screen mode" if mode == Mode.SCREEN.value else "Mirror mode"
 
     def set_tool(self, tool: str) -> None:
@@ -220,13 +232,14 @@ class InteractionSession:
             mode_changed = new.mode != old.mode
             tool_changed = new.tool != old.tool
             mirror_tool_changed = new.mirror_tool != old.mirror_tool
+            gesture_input_changed = bool(new.gesture_input) != bool(old.gesture_input)
             backend_changed = (
                 new.hand_backend != old.hand_backend
                 or new.hand_model_path != old.hand_model_path
                 or new.hand_detector_path != old.hand_detector_path
                 or new.hand_device != old.hand_device
             )
-            if mode_changed or tool_changed or mirror_tool_changed:
+            if mode_changed or tool_changed or mirror_tool_changed or gesture_input_changed:
                 self._finish_stroke(time.monotonic())
                 self._release_mouse()
                 self.navigation.reset()
@@ -234,6 +247,20 @@ class InteractionSession:
                 self._selection_detector_reset()
                 self._pointer_smoother.reset()
                 self._pointer.visible = False
+                self._last_filtered_pointer = None
+                self._last_pinch = False
+                if gesture_input_changed:
+                    self.gesture_stabilizer.reset()
+                    self._status_message = (
+                        "Gesture input on"
+                        if new.gesture_input
+                        else "Gesture input off - mouse and keyboard fallback"
+                    )
+                    self.set_toast(
+                        self._status_message,
+                        "success" if new.gesture_input else "info",
+                        2.2,
+                    )
             self.config = new
             self.gesture_stabilizer.set_window(new.gesture.stability_frames)
             self.mapper.update(new.gesture)
@@ -355,6 +382,7 @@ class InteractionSession:
     def _finish_stroke(self, now: float) -> DrawCommit | None:
         target = self._stroke_target or self.drawing
         self._stroke_target = None
+        self._manual_drawing = False
         commit = target.end()
         self._pointer.pressed = False
         if commit is not None and commit.corrected:
@@ -400,8 +428,22 @@ class InteractionSession:
             if self._paused:
                 self._pointer.visible = False
                 return []
+            gesture_enabled = bool(self.config.gesture_input)
+            external_observation = observation is not _AUTO
+            manual = self._manual_drawing
             recognition_ms = 0.0
-            if observation is _AUTO:
+            if not gesture_enabled:
+                # Keep tracking and camera frames alive, but ignore hands while
+                # the user has switched gesture input off.
+                observation = None
+                self._hand_selection = {
+                    "count": 0,
+                    "locked": False,
+                    "switching": False,
+                    "handedness": "",
+                    "label": "Gesture input off",
+                }
+            elif observation is _AUTO:
                 started = time.perf_counter()
                 observation = self._detect(frame_bgr, now)
                 recognition_ms = (time.perf_counter() - started) * 1000.0
@@ -412,29 +454,60 @@ class InteractionSession:
             )
             hand = observation if isinstance(observation, HandObservation) else None
             self._hand = hand
+            if hand is not None and external_observation:
+                self._hand_selection = {
+                    "count": 1,
+                    "locked": True,
+                    "switching": False,
+                    "handedness": hand.handedness,
+                    "label": f"1 hand · {hand.handedness}",
+                }
+            elif hand is None and external_observation and gesture_enabled:
+                self._hand_selection = {
+                    "count": 0,
+                    "locked": False,
+                    "switching": False,
+                    "handedness": "",
+                    "label": "No hands",
+                }
             if hand is None:
                 self._gesture = self.gesture_stabilizer.update(None, now)
-                self._finish_stroke(now)
-                self._release_mouse()
-                self._pointer_smoother.reset()
-                self._last_pinch = False
-                self.navigation.update(Pose.NONE.value, Point(0.5, 0.5), now, enabled=False)
-                self._nav = NavTelemetry(hint="Show your hand to begin")
+                if not manual:
+                    self._finish_stroke(now)
+                    self._release_mouse()
+                    self._pointer_smoother.reset()
+                    self._last_filtered_pointer = None
+                    self._last_pinch = False
+                    self.navigation.update(Pose.NONE.value, Point(0.5, 0.5), now, enabled=False)
+                hint = "Show your hand to begin"
+                if not gesture_enabled:
+                    hint = "Gesture input is off — press G to enable"
+                elif frame_bgr is None or not getattr(frame_bgr, "size", 0):
+                    hint = "Enable the camera or use the mouse"
+                self._nav = NavTelemetry(hint=hint)
                 self._pointer.visible = False
                 self._pointer.pressed = False
-                if self.mode == Mode.MIRROR.value and self.selection_detector.points:
+                if not manual and self.mode == Mode.MIRROR.value and self.selection_detector.points:
                     self._selection = SelectionTelemetry(hint="Hand lost - loop cancelled")
                     self.selection_detector.reset()
             else:
                 raw = classify_hand(hand, self.config.gesture)
                 self._gesture = self.gesture_stabilizer.update(raw, now)
-                raw_pointer = self.mapper.pointer(hand, self._gesture)
-                smoothed_pointer = self._pointer_smoother.filter(raw_pointer, now)
-                self._pointer_smoother_active = True
-                if self.mode == Mode.SCREEN.value:
-                    self._handle_screen_mode(hand, smoothed_pointer, now)
+                if not manual:
+                    raw_pointer = self.mapper.pointer(hand, self._gesture)
+                    smoothed_pointer = self._stabilise_pointer(
+                        self._pointer_smoother.filter(raw_pointer, now)
+                    )
+                    self._pointer_smoother_active = True
+                    if self.mode == Mode.SCREEN.value:
+                        self._handle_screen_mode(hand, smoothed_pointer, now)
+                    else:
+                        self._handle_mirror_mode(hand, smoothed_pointer, frame_bgr, now)
                 else:
-                    self._handle_mirror_mode(hand, smoothed_pointer, frame_bgr, now)
+                    # A mouse stroke owns the canvas until pointerup; a hand in
+                    # view must not finish it or inject a second pointer.
+                    self._pointer.visible = False
+                    self._pointer.pressed = False
 
             # Tracking runs on every mirror-mode frame, even with no hand.
             if self.mode == Mode.MIRROR.value and frame_bgr is not None and getattr(frame_bgr, "size", 0):
@@ -472,15 +545,36 @@ class InteractionSession:
             self._hand_tracker.initialize()
             self._recognition_error = ""
             self._backend_fail_key = None
-            return self._hand_tracker.detect(frame_bgr, now, self.config.gesture.dominant_hand)
+            observation = self._hand_tracker.detect(frame_bgr, now, self.config.gesture.dominant_hand)
+            self._hand_selection = (
+                getattr(self._hand_tracker, "selection", None)
+                or self._hand_selection
+                or {"count": 0, "locked": False, "switching": False, "handedness": "", "label": "No hands"}
+            )
+            return observation
         except Exception as exc:  # keep the UI alive, surface a useful message
             self._recognition_error = str(exc)
             self._backend_fail_key = key
             self._backend_retry_at = now + 5.0
+            self._hand_selection = {
+                "count": 0,
+                "locked": False,
+                "switching": False,
+                "handedness": "",
+                "label": "Hand model unavailable",
+            }
             if not self._camera["message"] or "hand" not in self._camera["message"].lower():
                 self.set_toast(f"Hand model unavailable: {exc}", "error", 4.5)
             log.exception("Hand detection failed (backend=%s)", self.config.hand_backend)
             return None
+
+    def _stabilise_pointer(self, point: Point) -> Point:
+        """Reject a one-frame teleport (usually a hand-identity switch)."""
+        previous = self._last_filtered_pointer
+        if previous is not None and point.distance(previous) > 0.32:
+            return previous
+        self._last_filtered_pointer = point
+        return point
 
     # ------------------------------------------------------------------ screen
     def _handle_screen_mode(self, hand: HandObservation, raw_pointer: Point, now: float) -> None:
@@ -504,6 +598,7 @@ class InteractionSession:
                 elif event["kind"] == "mouse_right_click":
                     self._emit("click", button="right", x=pointer.x, y=pointer.y)
             self._pointer.pressed = update.pressed
+            self._pointer.point = update.point
             self._pointer.kind = "mouse"
             self._pointer.label = "Left click / drag: pinch" if not update.pressed else "Dragging"
             self._nav = NavTelemetry(hint="Move your hand to position the cursor")
@@ -512,13 +607,13 @@ class InteractionSession:
             self._release_mouse()
             nav_event, telemetry = self.navigation.update(
                 self._gesture.stable,
-                self.mapper.viewport(self.mapper.nav_pointer(hand)),
+                self.mapper.viewport(self.mapper.nav_pointer(hand), margin=0.045),
                 now,
                 enabled=True,
             )
             self._nav = telemetry
             self._pointer.kind = "navigate"
-            self._pointer.point = self.mapper.viewport(self.mapper.nav_pointer(hand))
+            self._pointer.point = self.mapper.viewport(self.mapper.nav_pointer(hand), margin=0.045)
             self._pointer.visible = True
             self._pointer.label = telemetry.hint
             if nav_event is not None:
@@ -557,9 +652,10 @@ class InteractionSession:
         self._pointer.kind = "selector"
         self._pointer.label = "Circle an object with your fingertip"
         pinch = self._gesture.stable == self.config.gesture.click_pose
-        if pinch and not self._last_pinch:
+        if pinch and not self._last_pinch and now - self._last_track_remove_at > 0.35:
             removed = self.tracker.remove_at(raw_pointer)
             if removed is not None:
+                self._last_track_remove_at = now
                 self._emit("track_removed", object_id=removed)
                 self.set_toast(f"Tracking marker {removed} removed", "info", 1.8)
         self._last_pinch = pinch
@@ -668,6 +764,12 @@ class InteractionSession:
         active_pose = self._gesture.stable == expected
         if active_pose:
             if target.current is None:
+                # Do not start a new stroke on the first frame a pose becomes
+                # stable; require a short settle so a transient pose during a
+                # hand transition cannot create a stray dot.
+                if self._gesture.held_s * 1000.0 < self.config.gesture.transition_settle_ms:
+                    self._pointer.pressed = False
+                    return
                 target.begin(
                     point,
                     color=self.config.brush_color,
@@ -685,6 +787,9 @@ class InteractionSession:
             self._pointer.pressed = False
 
     def _pointer_hand_visibility(self, hand: HandObservation | None) -> None:
+        if self._manual_drawing:
+            self._pointer.visible = False
+            return
         if hand is None:
             self._pointer.visible = False
             return
@@ -702,9 +807,21 @@ class InteractionSession:
         with self._lock:
             if self._paused:
                 return False
-            if self.mode == Mode.SCREEN.value and self.config.tool != Tool.DRAW.value:
+            # Mouse drawing is always available for the pen tools.  For other
+            # tools it becomes a fallback only when gesture input cannot work
+            # (switched off, or no camera feeding the recogniser).
+            gestures_available = (
+                bool(self.config.gesture_input)
+                and self._camera.get("status") in ("live", "demo")
+                and self._hand is not None
+            )
+            if self.mode == Mode.SCREEN.value and self.config.tool != Tool.DRAW.value and gestures_available:
                 return False
-            if self.mode == Mode.MIRROR.value and self.config.mirror_tool != MirrorTool.ANNOTATE.value:
+            if (
+                self.mode == Mode.MIRROR.value
+                and self.config.mirror_tool != MirrorTool.ANNOTATE.value
+                and gestures_available
+            ):
                 return False
             if self.drawing.current is not None:
                 self.drawing.cancel()
@@ -714,7 +831,11 @@ class InteractionSession:
                 width=self.config.brush_width,
                 tool=tool,
             )
+            self._manual_drawing = True
+            self._pointer_smoother.reset()
+            self._last_filtered_pointer = None
             self._pointer.pressed = True
+            self._pointer.visible = False
             return True
 
     def manual_add(self, point: Point) -> bool:
@@ -726,6 +847,7 @@ class InteractionSession:
     def manual_end(self) -> DrawCommit | None:
         with self._lock:
             commit = self.drawing.end()
+            self._manual_drawing = False
             self._pointer.pressed = False
             if commit is not None and commit.corrected:
                 self._emit(
@@ -784,6 +906,8 @@ class InteractionSession:
                 "tool": self.config.tool,
                 "mirror_tool": self.config.mirror_tool,
                 "active_tool": active_tool,
+                "gesture_input": bool(self.config.gesture_input),
+                "hand_selection": dict(self._hand_selection),
                 "paused": self._paused,
                 "config": self.config.to_dict(),
                 "hand": hand_dict,

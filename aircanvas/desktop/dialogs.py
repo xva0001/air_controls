@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -13,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .gesture_icons import draw_hand_pose
 from .icons import draw_icon
 from .theme import (
     ACCENT,
@@ -31,7 +34,16 @@ from .widgets import IconButton, LogoMark
 
 
 class GestureCard(QFrame):
-    def __init__(self, icon: str, title: str, body: str, tone: str = MINT, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        icon: str,
+        title: str,
+        body: str,
+        tone: str = MINT,
+        parent: QWidget | None = None,
+        *,
+        pose: str | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("Card")
         layout = QVBoxLayout(self)
@@ -39,7 +51,7 @@ class GestureCard(QFrame):
         layout.setSpacing(7)
         top = QHBoxLayout()
         top.setSpacing(8)
-        icon_widget = _IconBadge(icon, tone)
+        icon_widget = HandPoseBadge(pose, tone) if pose else _IconBadge(icon, tone)
         top.addWidget(icon_widget)
         label = QLabel(title)
         label.setStyleSheet(f"color:{TEXT}; font-size:12px; font-weight:700;")
@@ -50,6 +62,24 @@ class GestureCard(QFrame):
         caption.setWordWrap(True)
         caption.setStyleSheet(f"color:{MUTED}; font-size:11px; line-height:1.4;")
         layout.addWidget(caption)
+
+
+class HandPoseBadge(QWidget):
+    def __init__(self, pose: str, tone: str, size: int = 42) -> None:
+        super().__init__()
+        self.pose = pose
+        self.tone = tone
+        self.setFixedSize(size, size)
+        self.setAccessibleName(f"{pose} hand pose")
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        painter.setPen(QPen(QColor(self.tone), 1))
+        painter.setBrush(QColor("#231F1A"))
+        painter.drawRoundedRect(rect, 8, 8)
+        draw_hand_pose(painter, rect.adjusted(6, 6, -6, -6), self.pose, active=self.tone)
 
 
 class _IconBadge(QWidget):
@@ -196,18 +226,20 @@ class HelpDialog(QDialog):
         title.setStyleSheet(f"color:{TEXT}; font-size:26px; font-weight:700;")
         layout.addWidget(title)
         intro = QLabel(
-            "AirCanvas is built around five short gestures. Poses are stabilised over several frames; "
+            "AirCanvas is built around six short gestures. Poses are stabilised over several frames; "
             "nothing fires on a single noisy frame. Every action has a keyboard or mouse equivalent."
         )
         intro.setWordWrap(True)
         intro.setStyleSheet(f"color:{TEXT_DIM}; font-size:12px;")
         layout.addWidget(intro)
-        gesture_grid = QHBoxLayout()
+        gesture_grid = QGridLayout()
         gesture_grid.setSpacing(9)
-        gesture_grid.addWidget(GestureCard("pen", "Point", "Draw / annotate. Hold steady.", ACCENT))
-        gesture_grid.addWidget(GestureCard("cursor", "Pinch", "Left click; hold to drag.", MINT))
-        gesture_grid.addWidget(GestureCard("hand", "Open palm", "Arm navigation or rest.", AMBER))
-        gesture_grid.addWidget(GestureCard("track", "Two fingers", "Right click / page swipe.", "#64A9E5"))
+        gesture_grid.addWidget(GestureCard("pen", "Point", "Draw / annotate. Hold steady.", ACCENT, pose="point"), 0, 0)
+        gesture_grid.addWidget(GestureCard("cursor", "Pinch", "Left click; hold to drag.", MINT, pose="pinch"), 0, 1)
+        gesture_grid.addWidget(GestureCard("hand", "Open palm", "Arm navigation or rest.", AMBER, pose="open_palm"), 0, 2)
+        gesture_grid.addWidget(GestureCard("track", "Two fingers", "Right-click.", "#64A9E5", pose="peace"), 1, 0)
+        gesture_grid.addWidget(GestureCard("navigate", "Three fingers", "Previous / next page.", "#C79BFF", pose="three"), 1, 1)
+        gesture_grid.addWidget(GestureCard("check", "Fist", "Lift the pen / stop.", MUTED, pose="fist"), 1, 2)
         layout.addLayout(gesture_grid)
         columns = QHBoxLayout()
         columns.setSpacing(18)
@@ -217,6 +249,7 @@ class HelpDialog(QDialog):
                 ("1 / 2", "Screen / Mirror mode"),
                 ("D / N / M", "Draw / Navigate / Mouse"),
                 ("A", "Annotate / Track (mirror)"),
+                ("G", "Gesture input on / off"),
                 ("Ctrl+Z", "Undo"),
                 ("Ctrl+Shift+Z", "Redo"),
                 ("Ctrl+S", "Export artwork"),
@@ -230,7 +263,8 @@ class HelpDialog(QDialog):
                 ("Local only", "Camera frames are processed in memory."),
                 ("System control", "Off until you explicitly consent."),
                 ("Undo", "Clear is reversible with Ctrl+Z."),
-                ("Fallbacks", "Mouse drawing and arrow shortcuts."),
+                ("Fallbacks", "Mouse draws in Draw/Annotate; with gestures off or no hand, Mouse/Navigate too."),
+                ("Two hands", "Locks onto one; the inspector shows the lock."),
                 ("Simulation", "No camera? Use a labelled demo feed."),
             ],
         )
@@ -281,7 +315,7 @@ def confirm_os_control(parent: QWidget, kind: str) -> bool:
         box.setText("Let gestures send system navigation shortcuts?")
         box.setInformativeText(
             "Open-palm swipes will send scroll and back/forward shortcuts to the focused application. "
-            "Two-finger swipes send Page Up / Page Down. Turn this off at any time."
+            "Three-finger swipes send Page Up / Page Down. Turn this off at any time."
         )
     box.setIcon(QMessageBox.Icon.Warning)
     box.setStandardButtons(QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Ok)

@@ -12,7 +12,7 @@ AirCanvas has one rule that overrides convenience: **recognition, mapping, drawi
 
 - `aircanvas/desktop/main_window.py` imports `InteractionSession` and calls `process_frame`, `snapshot`, `undo`, `redo` and `manual_begin/add/end`.
 - `aircanvas/web/server.py` creates one `InteractionSession` per WebSocket and calls exactly the same methods.
-- No JavaScript file contains a gesture classifier, stroke engine, shape fitter or tracker. `app.js` renders the state returned by Python and captures camera frames.
+- No JavaScript file contains a gesture classifier, stroke engine, shape fitter or tracker. The Vue client renders the state returned by Python and captures acknowledgment-paced camera frames; `app.js` only mounts the app.
 
 The two interfaces therefore share the same gesture thresholds, gesture stabiliser, circle fit, navigation state machine, CSRT setup, occlusion policy and configuration schema.
 
@@ -64,7 +64,7 @@ The diagram deliberately places the interface adapters *outside* the shared core
 | `desktop/app.py` | CLI parsing, high-DPI policy, theme, session/window bootstrap |
 | `desktop/main_window.py` | Native studio shell, toolbar, inspector, settings, camera/demo lifecycle, keyboard shortcuts, native-event routing, export |
 | `desktop/stage.py` | Central QPainter renderer for canvas/video, strokes, hand skeleton, markers, selection, cursor, nav HUD, PiP, artwork export |
-| `desktop/overlay.py` | Full-screen click-through transparent canvas plus a separate interactive floating toolbar |
+| `desktop/overlay.py` | Full-screen click-through transparent canvas with a brush-ring/coordinate cursor and stroke trail, plus a separate interactive floating toolbar |
 | `desktop/widgets.py` | Accessible custom widgets: segmented control, icon buttons, toggles, sliders, gesture badge, hand preview, toast |
 | `desktop/icons.py` | QPainter vector icons, no external icon dependency |
 | `desktop/dialogs.py` | Onboarding, help and OS-control safety confirmation |
@@ -77,15 +77,18 @@ The desktop `CameraPipeline` captures and processes on background threads. A 33 
 | File | Responsibility |
 | --- | --- |
 | `web/server.py` | FastAPI app, HTTP endpoints, WebSocket session, origin/CSP protections, frame decode, demo scheduling, per-client `InteractionSession` |
-| `web/static/index.html` | Semantic shell, accessible controls, inline SVG icon sprite, welcome/help/security dialogs |
-| `web/static/app.js` | Thin entrypoint: initialization, WebSocket connection, event bindings, keyboard shortcuts and cleanup |
-| `web/static/src/core/` | Constants, state store, DOM/UI primitives, transport bridge, pure helpers |
-| `web/static/src/render/` | Canvas 2D stage, hand preview and PNG export; no recognition logic |
-| `web/static/src/features/` | Camera/demo capture, config sync and snapshot view-model |
-| `web/static/src/ui/` | Mode/tool presentation and toolbar state |
-| `web/static/styles/` | Split design system: base, layout, stage, inspector, components and responsive rules |
+| `web/static/index.html` | Minimal semantic shell, inline SVG icon sprite, hidden camera/export canvases |
+| `web/static/app.js` | Vue bootstrap: creates the app and mounts it on `#app` |
+| `web/static/vendor/` | Vendored Vue 3 runtime (MIT) and `htm` tagged-template compiler (MIT); no build step and no runtime `eval`, so the strict CSP is preserved |
+| `web/static/src/core/` | Constants, Vue reactive store, DOM/UI helpers, derived presentation functions, pure utilities |
+| `web/static/src/services/` | WebSocket transport/lifecycle, config batching, ack-paced camera capture, pointer/keyboard input |
+| `web/static/src/render/` | Canvas 2D stage, mouse guide cursor, hand preview and PNG export; no recognition logic |
+| `web/static/src/ui/` | Vue components: topbar, tool panel, stage, inspector, dialogs, gesture guide and pictograms |
+| `web/static/styles/` | Split design system: base, layout, stage, inspector, components, gesture and responsive rules |
 
 The browser is responsible for camera capture because `getUserMedia` belongs to the client. It mirrors frames in a capture canvas when the mirror setting is enabled, so the JPEG coordinates sent to Python match what the user sees. The backend returns only semantic state; annotated drawings are re-rendered in the browser from that state, keeping strokes vector-sharp.
+
+The Vue layer owns presentation and input state; it does not classify gestures. `htm` gives Vue an HTML-like template syntax without a build step, and all templates are authored as local JavaScript modules under `script-src 'self'`. The camera capture loop is acknowledgement-paced: a new frame is sent only after the server's `state` message carries the previous `frame_id`. The server additionally keeps at most one pending frame, so a slow recogniser drops stale frames instead of building a latency backlog.
 
 ---
 
@@ -160,6 +163,8 @@ All shared interaction coordinates are normalised to `[0, 1]` in the source fram
   "tool": "draw",
   "mirror_tool": "track",
   "active_tool": "track",
+  "gesture_input": true,
+  "hand_selection": { "count": 2, "locked": true, "switching": false, "handedness": "Right", "label": "2 hands · locked Right" },
   "config": { "...": "validated AppConfig" },
   "hand": { "visible": true, "landmarks": [[0.51, 0.42]], "handedness": "Right" },
   "gesture": { "raw": "open_palm", "stable": "open_palm", "held_s": 1.2 },
@@ -186,21 +191,24 @@ Event kinds include `shape_corrected`, `click`, `mouse_left_down`, `mouse_left_u
 ## 7. Gesture pipeline and safety layers
 
 ```text
-MediaPipe hand landmarks (21)
+MediaPipe / RTMPose / YOLO hand landmarks (21)
         │
+        ├─ HandSelector: lock one hand, require confirmation to switch
         ├─ finger extension: joint angles + distance-to-wrist checks
         ├─ thumb-index distance / palm scale → pinch ratio
         └─ rule decision → raw pose (point / pinch / two fingers / open palm / fist / three)
         │
 GestureStabilizer (majority window, default 5 frames, hold duration)
         │
+Gesture-input gate (config.gesture_input; off → no hand action, mouse fallback)
+        │
 Context gate (mode + active tool)
         │
 Role mapping (draw_pose, click_pose, right_click_pose, nav_pose, page_pose)
         │
 Action-specific safety:
-  draw:      stable pose required; stroke ends on pose change/loss
-  mouse:     stable click pose; right-click hold timer; release on tool loss
+  draw:      stable pose required; stroke ends on pose change/loss; manual stroke owns the canvas
+  mouse:     click latch + re-arm, tremor freeze, right-click hold timer, release on tool loss
   navigate:  hold-to-arm, anchor reset during arming, threshold, one shot, cooldown
   track:     fingertip loop closure + angular coverage + dwell; pinch marker removal
 ```
@@ -266,8 +274,8 @@ Endpoint: `/ws` on the local FastAPI service.
 | Type | Payload | Purpose |
 | --- | --- | --- |
 | `hello` | `config` | Apply initial mode/tool/gesture configuration |
-| `frame` | `image` (JPEG data URL), `ts` | Browser camera frame, ~12 fps |
-| `config` | `patch` (partial `AppConfig`) | Gesture mapping, tuning, mirror, landmark, left-handed |
+| `frame` | `image` (JPEG data URL), `id` | Browser camera frame, ack-paced (~12 fps target) |
+| `config` | `patch` (partial `AppConfig`) | Gesture mapping, tuning, mirror, landmark, left-handed, `gesture_input` |
 | `mode` | `value: screen\|mirror` | Change mode through the shared lifecycle |
 | `tool` | `value: draw\|navigate\|mouse\|annotate\|track` | Change active tool |
 | `pointer` | `phase: start\|move\|end`, `x`, `y` | Mouse/touch drawing into the shared engine |
@@ -283,7 +291,7 @@ Endpoint: `/ws` on the local FastAPI service.
 | --- | --- | --- |
 | `ready` | version, config, features, limits | Capability handshake |
 | `configured` | config, features | Configuration applied |
-| `state` | `seq`, `state`, optional `frame`, features | Authoritative state; demo frames are JPEG data URLs |
+| `state` | `seq`, `state`, optional `frame`, optional `frame_id`, features | Authoritative state; demo frames are JPEG data URLs; `frame_id` acknowledges a browser frame |
 | `error` | message | Recoverable protocol/frame error |
 | `pong` | `t` | Liveness |
 
@@ -303,9 +311,9 @@ Security controls:
 | Interface | Capture | Inference | UI |
 | --- | --- | --- | --- |
 | Desktop | Dedicated `OpenCVCamera` thread, drops stale frames | Dedicated `CameraPipeline` thread | Qt main thread, 33 ms polling, QPainter |
-| Web | Browser capture interval | FastAPI handler `asyncio.to_thread` per frame | Browser `requestAnimationFrame` canvas |
+| Web | Browser capture, one frame in flight | FastAPI frame worker (`asyncio.to_thread`, size-1 conflation queue) | Browser `requestAnimationFrame` canvas + Vue reactive DOM |
 
-Why frames are dropped rather than queued: latency matters more than processing every frame. The desktop pipeline reads the newest available frame each loop. The web service processes each received frame sequentially and the browser checks `bufferedAmount`/connection state before sending.
+Why frames are dropped rather than queued: latency matters more than processing every frame. The desktop pipeline reads the newest available frame each loop. In the web service the receive loop stays responsive to config/tool/action messages while a single frame worker recognised the newest accepted frame; a full queue replaces its oldest entry, and the browser waits for the matching `frame_id` acknowledgement before sending another frame. This removes the stale-frame backlog that made the air pointer feel sticky after a slow inference burst.
 
 Measured on the build machine (Windows 11, CPU; inference benchmark on Python 3.13.5, final camera run on global Python 3.15.1):
 

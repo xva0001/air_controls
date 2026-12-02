@@ -86,6 +86,21 @@ GESTURE_OPTIONS = [
     (Pose.FIST.value, "Fist"),
 ]
 
+NATURAL_GESTURE_DEFAULTS = {
+    "draw_pose": Pose.POINT.value,
+    "click_pose": Pose.PINCH.value,
+    "right_click_pose": Pose.PEACE.value,
+    "nav_pose": Pose.OPEN_PALM.value,
+    "page_pose": Pose.THREE.value,
+}
+MAPPING_NATURAL = {
+    "draw_pose": "Point is the most direct pen gesture.",
+    "click_pose": "Pinch mirrors a physical mouse button.",
+    "right_click_pose": "Two fingers is the trackpad right-click.",
+    "nav_pose": "An open palm is easy to hold on purpose.",
+    "page_pose": "Three fingers matches trackpad page navigation.",
+}
+
 
 class TitleBar(QWidget):
     def __init__(self, window: QMainWindow, parent: QWidget | None = None) -> None:
@@ -185,7 +200,7 @@ class Footer(QWidget):
         self.message.setStyleSheet(f"color:{TEXT_DIM}; font-size:10px;")
         layout.addWidget(self.message)
         layout.addStretch(1)
-        self.center = QLabel("1 / 2 mode  ·  D draw  ·  N navigate  ·  M mouse  ·  Ctrl+Z undo")
+        self.center = QLabel("1 / 2 mode  ·  D draw  ·  N navigate  ·  M mouse  ·  G gestures  ·  Ctrl+Z undo")
         self.center.setStyleSheet(f"color:{FAINT}; font-size:9px;")
         layout.addWidget(self.center)
         layout.addStretch(1)
@@ -532,6 +547,18 @@ class MainWindow(QMainWindow):
         self.metric_latency = self._metric(metrics, "INFERENCE", "-- ms")
         self.metric_pinch = self._metric(metrics, "PINCH", "--")
         layout.addLayout(metrics)
+        self.hand_selection_label = QLabel("No hand in view")
+        self.hand_selection_label.setObjectName("Caption")
+        self.hand_selection_label.setWordWrap(True)
+        self.hand_selection_label.setContentsMargins(2, 0, 2, 2)
+        layout.addWidget(self.hand_selection_label)
+        self.gesture_input_row = SettingRow(
+            "Gesture input",
+            "Master switch. Off: camera gestures pause and the mouse/keyboard take over (G).",
+            checked=self.session.config.gesture_input,
+        )
+        self.gesture_input_row.toggled.connect(self._on_gesture_input)
+        layout.addWidget(self.gesture_input_row)
         layout.addWidget(hline())
         # Mappings.
         layout.addWidget(SectionHeader("MAPPING", "Gesture bindings"))
@@ -562,6 +589,7 @@ class MainWindow(QMainWindow):
             if idx >= 0:
                 combo.setCurrentIndex(idx)
             combo.setAccessibleName(label)
+            combo.setToolTip(MAPPING_NATURAL.get(key, ""))
             combo.currentIndexChanged.connect(
                 lambda index, k=key, c=combo: self._on_mapping_changed(k, str(c.itemData(index)))
             )
@@ -572,6 +600,10 @@ class MainWindow(QMainWindow):
         mapping_grid.setColumnStretch(0, 1)
         mapping_grid.setColumnStretch(1, 1)
         layout.addLayout(mapping_grid)
+        natural_button = QPushButton("Restore natural gesture defaults")
+        natural_button.setToolTip("Point draws, pinch clicks, two fingers right-click, open palm navigates, three fingers page.")
+        natural_button.clicked.connect(self._restore_natural_gestures)
+        layout.addWidget(natural_button)
         layout.addWidget(hline())
         # Tuning.
         layout.addWidget(SectionHeader("TUNING", "Sensitivity & stability"))
@@ -581,12 +613,41 @@ class MainWindow(QMainWindow):
         self.smooth_slider = SliderRow("Pointer smoothing", minimum=0, maximum=95, value=int(self.session.config.gesture.cursor_smoothing * 100), suffix="%")
         self.smooth_slider.value_changed.connect(self._on_cursor_smoothing)
         layout.addWidget(self.smooth_slider)
+        self.edge_slider = SliderRow(
+            "Edge reach",
+            minimum=0,
+            maximum=30,
+            value=int(round(self.session.config.gesture.edge_margin * 100)),
+            suffix="%",
+        )
+        self.edge_slider.setToolTip("Higher uses a smaller central camera area, making the canvas edges easier to reach.")
+        self.edge_slider.value_changed.connect(self._on_edge_margin)
+        layout.addWidget(self.edge_slider)
         self.hold_slider = SliderRow("Navigation hold", minimum=120, maximum=900, value=int(self.session.config.gesture.nav_hold_ms), suffix=" ms")
         self.hold_slider.value_changed.connect(self._on_nav_hold)
         layout.addWidget(self.hold_slider)
         self.stability_slider = SliderRow("Pose stability", minimum=3, maximum=11, value=int(self.session.config.gesture.stability_frames), suffix=" frames")
         self.stability_slider.value_changed.connect(self._on_stability)
         layout.addWidget(self.stability_slider)
+        self.settle_slider = SliderRow(
+            "Pose settle",
+            minimum=0,
+            maximum=200,
+            value=int(self.session.config.gesture.transition_settle_ms),
+            suffix=" ms",
+        )
+        self.settle_slider.setToolTip("A new pose must survive this long before it can start a stroke or click.")
+        self.settle_slider.value_changed.connect(self._on_pose_settle)
+        layout.addWidget(self.settle_slider)
+        self.click_rearm_slider = SliderRow(
+            "Click re-arm",
+            minimum=60,
+            maximum=600,
+            value=int(self.session.config.gesture.click_rearm_ms),
+            suffix=" ms",
+        )
+        self.click_rearm_slider.value_changed.connect(self._on_click_rearm)
+        layout.addWidget(self.click_rearm_slider)
         layout.addWidget(hline())
         # Tracking.
         self.tracking_section = QWidget()
@@ -722,6 +783,7 @@ class MainWindow(QMainWindow):
             ("M", lambda: self._on_tool_clicked("mouse")),
             ("A", lambda: self._on_tool_clicked("annotate")),
             ("T", lambda: self._on_tool_clicked("track")),
+            ("G", self._toggle_gesture_input),
             ("Ctrl+Z", self._undo),
             ("Ctrl+Shift+Z", self._redo),
             ("Ctrl+Y", self._redo),
@@ -847,12 +909,35 @@ class MainWindow(QMainWindow):
         self.stage.set_snapshot(snapshot)
         hand = snapshot.get("hand", {})
         gesture = snapshot.get("gesture", {})
+        gesture_input = bool(snapshot.get("gesture_input", True))
         self.hand_preview.set_data(hand, gesture)
         stable = str(gesture.get("stable", "none"))
         label = GESTURE_LABELS.get(stable, stable.replace("_", " ").title())
-        self.gesture_name.setText(label if hand.get("visible") else "No hand")
+        if not gesture_input:
+            self.gesture_name.setText("Gesture input off")
+        elif hand.get("visible") and stable == "none":
+            self.gesture_name.setText("Detecting…")
+        else:
+            self.gesture_name.setText(label if hand.get("visible") else "No hand")
+        selection = snapshot.get("hand_selection", {}) or {}
+        if not gesture_input:
+            self.hand_selection_label.setText("Gesture input off - mouse and keyboard remain active")
+        elif not hand.get("visible"):
+            self.hand_selection_label.setText("No hand in view")
+        else:
+            selection_label = str(selection.get("label") or "")
+            if selection.get("switching"):
+                self.hand_selection_label.setText(f"{selection_label} - hold one hand steady to lock")
+            elif int(selection.get("count", 0) or 0) > 1:
+                self.hand_selection_label.setText(f"{selection_label} - the pointer stays with that hand")
+            else:
+                self.hand_selection_label.setText(selection_label or "1 hand")
+        self.gesture_input_row.set_checked(gesture_input)
         confidence = float(gesture.get("confidence", 0.0))
-        if hand.get("visible"):
+        if not gesture_input:
+            self.confidence_pill.set_text("CONF --", FAINT)
+            self.top_gesture.set_text("GESTURE OFF", FAINT)
+        elif hand.get("visible"):
             tone = MINT if confidence >= 0.75 else AMBER
             self.confidence_pill.set_text(f"CONF {int(confidence * 100)}%", tone)
             self.top_gesture.set_text(label.upper(), tone)
@@ -1136,8 +1221,19 @@ class MainWindow(QMainWindow):
         self.width_slider.set_value(int(round(cfg.brush_width)))
         self.pinch_slider.set_value(int(cfg.gesture.pinch_sensitivity * 100))
         self.smooth_slider.set_value(int(cfg.gesture.cursor_smoothing * 100))
+        self.edge_slider.set_value(int(round(cfg.gesture.edge_margin * 100)))
         self.hold_slider.set_value(int(cfg.gesture.nav_hold_ms))
         self.stability_slider.set_value(int(cfg.gesture.stability_frames))
+        self.settle_slider.set_value(int(cfg.gesture.transition_settle_ms))
+        self.click_rearm_slider.set_value(int(cfg.gesture.click_rearm_ms))
+        self.gesture_input_row.set_checked(cfg.gesture_input)
+        for key, combo in self.mapping_combos.items():
+            value = getattr(cfg.gesture, key)
+            index = combo.findData(value)
+            if index >= 0:
+                combo.blockSignals(True)
+                combo.setCurrentIndex(index)
+                combo.blockSignals(False)
         for color, swatch in self._swatches.items():
             swatch.setChecked(color.lower() == cfg.brush_color.lower())
 
@@ -1156,6 +1252,10 @@ class MainWindow(QMainWindow):
         self.session.apply_config({"gesture": {"cursor_smoothing": value / 100.0}})
         self._schedule_save()
 
+    def _on_edge_margin(self, value: float) -> None:
+        self.session.apply_config({"gesture": {"edge_margin": value / 100.0}})
+        self._schedule_save()
+
     def _on_nav_hold(self, value: float) -> None:
         self.session.apply_config({"gesture": {"nav_hold_ms": int(value)}})
         self._schedule_save()
@@ -1163,6 +1263,38 @@ class MainWindow(QMainWindow):
     def _on_stability(self, value: float) -> None:
         self.session.apply_config({"gesture": {"stability_frames": int(value)}})
         self._schedule_save()
+
+    def _on_pose_settle(self, value: float) -> None:
+        self.session.apply_config({"gesture": {"transition_settle_ms": int(value)}})
+        self._schedule_save()
+
+    def _on_click_rearm(self, value: float) -> None:
+        self.session.apply_config({"gesture": {"click_rearm_ms": int(value)}})
+        self._schedule_save()
+
+    def _on_gesture_input(self, checked: bool) -> None:
+        self.session.apply_config({"gesture_input": bool(checked)})
+        self._schedule_save()
+
+    def _toggle_gesture_input(self) -> None:
+        enabled = not bool(self.session.config.gesture_input)
+        self.gesture_input_row.set_checked(enabled)
+        self._on_gesture_input(enabled)
+
+    def _restore_natural_gestures(self) -> None:
+        self.session.apply_config({"gesture": dict(NATURAL_GESTURE_DEFAULTS)})
+        for key, value in NATURAL_GESTURE_DEFAULTS.items():
+            combo = self.mapping_combos.get(key)
+            if combo is None:
+                continue
+            index = combo.findData(value)
+            if index < 0:
+                continue
+            combo.blockSignals(True)
+            combo.setCurrentIndex(index)
+            combo.blockSignals(False)
+        self._schedule_save()
+        self._toast.show_message("Gesture bindings restored to natural defaults.", "success", 2200)
 
     def _on_mirror_camera(self, checked: bool) -> None:
         self.session.apply_config({"mirror_camera": checked})

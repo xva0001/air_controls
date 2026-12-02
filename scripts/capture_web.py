@@ -19,6 +19,7 @@ import json
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -87,9 +88,20 @@ async def capture_cdp(args: argparse.Namespace, shots: list[dict]) -> None:
     import websockets
 
     base = args.cdp.rstrip("/")
+    app_host = urlsplit(args.base_url).hostname or "127.0.0.1"
     async with httpx.AsyncClient() as client:
         targets = (await client.get(f"{base}/json")).json()
-    page = next((target for target in targets if target.get("type") == "page"), None)
+    # Prefer the AirCanvas tab; a user profile can expose extension pages first.
+    page = next(
+        (
+            target
+            for target in targets
+            if target.get("type") == "page" and app_host in target.get("url", "")
+        ),
+        None,
+    )
+    if page is None:
+        page = next((target for target in targets if target.get("type") == "page"), None)
     if page is None:
         raise RuntimeError("No Chrome page target found")
     async with websockets.connect(

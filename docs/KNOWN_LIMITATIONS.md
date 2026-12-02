@@ -20,13 +20,26 @@ AirCanvas is a working academic prototype, not a shipping product. The limitatio
 ## 2. Gesture recognition
 
 - **Rule-based poses.** Explainable and customisable, but less expressive than a trained gesture classifier. Ambiguous hand shapes fall to `unknown` or a nearby pose.
-- **Single active hand.** MediaPipe may detect two, but the session chooses the best candidate (filtered by dominant hand). Two-handed interactions are not supported.
+- **One active hand.** MediaPipe may detect two; `HandSelector` now locks onto one and requires four confirmation frames before switching, so the pointer no longer jumps. Independent two-hand interaction (two cursors or a two-hand action) is not supported.
 - **Lighting/occlusion.** Very dim light, gloves, motion blur or partial hands reduce landmark quality. Fingers that point directly at the camera can be ambiguous.
 - **Pinch definition.** Pinch requires thumb–index proximity *and* an extended index. Users who pinch with a curled index may need a different mapping or higher sensitivity.
-- **Right-click/page pose overlap.** Two fingers means both right-click and page swipe. Context (tool) resolves it, so a user must be in the right tool.
 - **Navigation threshold.** Deliberate navigation is intentionally slower; users wanting rapid repeated swipes may find the arming/cooldown heavy. Settings can reduce hold/cooldown; the current UI exposes hold but not every cooldown value.
 - **No calibration.** Thresholds are relative to palm scale and mostly person-independent, but not per-user calibrated. A calibration flow could improve accessibility.
 - **No user-trained gestures.** Customisation is mapping existing poses, not recording new ones.
+- **Monocular depth.** A single 2D webcam gives relative, not metric, depth. MediaPipe's API returns a wrist-relative per-landmark z (the current `Point` model keeps only x/y), and palm scale provides a coarse distance cue, but absolute front/back position needs calibration (camera intrinsics + a known palm width) or a depth sensor/stereo pair. AirCanvas does not use depth for clicks; see section 2a.
+
+---
+
+## 2a. Monocular depth (answer to a common question)
+
+It is possible to obtain *relative* hand depth from one camera, and AirCanvas already receives MediaPipe's normalised landmark `z` (depth relative to the wrist, same scale as x/y). Practical options, in order of reliability:
+
+1. **Wrist-relative landmark z** — yielded by MediaPipe but not yet carried into `HandObservation`; extend `Point`/`HandObservation` and use `tip.z − wrist.z` for a push/pull signal. It is noisy and sign-sensitive, so normalise by palm scale and add hysteresis.
+2. **Apparent palm size** — `z ≈ f × W / w_px` if the camera focal length `f` (intrinsics) and real palm width `W` are known. Without calibration this is only a relative distance.
+3. **Planar homography / perspective** — if the palm plane is known and the hand is rigid, a perspective pose can be solved; a single view still leaves a scale/depth ambiguity that requires an assumption.
+4. **Monocular depth networks** (MiDaS, Depth Anything) or stereo/ToF — provide a dense or metric depth map, at extra CPU and with their own accuracy limits.
+
+For interaction, the defensible design is to use *relative* z for a deliberate “push to click” and palm scale for a coarse near/far gain, with a calibration step and a release gesture. Absolute metric depth from one uncalibrated 2D camera is not available.
 
 ---
 
@@ -75,7 +88,7 @@ AirCanvas is a working academic prototype, not a shipping product. The limitatio
 - No transparent overlay, OS mouse, global shortcuts or native file save. These are security boundaries, not missing handlers.
 - Camera requires localhost/HTTPS and permission; LAN HTTP is unsupported.
 - Browser tab throttling/background suspension can pause recognition.
-- Camera frames are JPEG-encoded and transported through the local service; this adds latency and quality loss compared with desktop raw frames.
+- Camera frames are JPEG-encoded and transported through the local service; this adds latency and quality loss compared with desktop raw frames. Capture is acknowledgement-paced and the server keeps only the newest pending frame, so a slow recogniser drops stale frames instead of accumulating a backlog.
 - Web session state is ephemeral (new WebSocket = new `InteractionSession`). Config/mappings reset on reload. The desktop persists a profile; the web could persist safe settings in localStorage but currently does not.
 - The local Python service has no authentication; it is loopback-only and not intended for public deployment.
 - The browser is the only renderer of its own camera image; drawings/markers are re-rendered from state, so there is a brief state round trip rather than a local stroke preview.
@@ -121,7 +134,7 @@ AirCanvas is a working academic prototype, not a shipping product. The limitatio
 7. **Improved tracker.** Add re-identification after loss, a stronger appearance model, optional segmentation to initialise the box, and automatic marker cleanup options.
 8. **Accessible canvas alternative.** Provide an SVG/outline export and a textual “stroke list” for screen readers; add keyboard-navigable stroke selection.
 9. **Custom gesture trainer.** Record a small set of landmark sequences per user and add a lightweight classifier alongside the rule-based fallback.
-10. **Two-hand support.** Independent cursors or a two-hand selection gesture, with clear UI feedback.
+10. **Independent two-hand interaction.** A second cursor or a two-hand action, while preserving the current hand lock for single-pointer use.
 
 ### Longer term
 

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import time
+from collections import deque
+
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
@@ -27,6 +30,7 @@ class OverlayCanvas(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._snapshot: dict = {}
+        self._trail: deque[tuple[QPointF, float]] = deque(maxlen=20)
         self.setWindowTitle("AirCanvas overlay")
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -49,6 +53,13 @@ class OverlayCanvas(QWidget):
 
     def set_snapshot(self, snapshot: dict) -> None:
         self._snapshot = snapshot or {}
+        pointer = self._snapshot.get("pointer", {})
+        if pointer.get("visible"):
+            point = QPointF(float(pointer.get("x", 0.5)) * self.width(), float(pointer.get("y", 0.5)) * self.height())
+            if not self._trail or (self._trail[-1][0] - point).manhattanLength() > 1.5:
+                self._trail.append((point, time.monotonic()))
+        else:
+            self._trail.clear()
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -74,6 +85,7 @@ class OverlayCanvas(QWidget):
             painter.drawPath(path)
             painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             painter.drawPath(path)
+        self._paint_pointer(painter, rect, drawing)
         # A deliberately tiny non-interactive signature.
         font = QFont(self.font())
         font.setPixelSize(9)
@@ -86,6 +98,62 @@ class OverlayCanvas(QWidget):
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
             "AIRCANVAS · OVERLAY PASS-THROUGH",
         )
+
+    def _paint_pointer(self, painter: QPainter, rect: QRectF, drawing: dict) -> None:
+        pointer = self._snapshot.get("pointer", {})
+        if not pointer.get("visible"):
+            return
+        point = QPointF(float(pointer.get("x", 0.5)) * rect.width(), float(pointer.get("y", 0.5)) * rect.height())
+        pressed = bool(pointer.get("pressed", False))
+        current = drawing.get("current") or {}
+        width = float(current.get("width", self._snapshot.get("config", {}).get("brush_width", 5.0)) or 5.0)
+        diameter = max(6.0, width * min(rect.width(), rect.height()) / 820.0 * 1.35)
+        now = time.monotonic()
+        painter.save()
+        # Fading trail makes the air pointer legible even over busy desktops.
+        for index in range(1, len(self._trail)):
+            trail_point, stamp = self._trail[index]
+            age = now - stamp
+            if age > 0.42:
+                continue
+            alpha = int(70 * (1.0 - age / 0.42))
+            painter.setPen(QPen(qcolor(ACCENT, alpha), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(self._trail[index - 1][0], trail_point)
+        glow = QColor(ACCENT)
+        glow.setAlpha(38 if not pressed else 70)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(glow)
+        painter.drawEllipse(point, max(20.0, diameter * 1.4), max(20.0, diameter * 1.4))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(qcolor("#140E0B", 140), 3.2))
+        painter.drawEllipse(point, diameter / 2 + 1.5, diameter / 2 + 1.5)
+        painter.setPen(QPen(qcolor(ACCENT if pressed else TEXT), 1.6))
+        painter.drawEllipse(point, diameter / 2, diameter / 2)
+        painter.setPen(QPen(qcolor(ACCENT if pressed else TEXT), 1.4))
+        for x1, y1, x2, y2 in ((-18, 0, -9, 0), (9, 0, 18, 0), (0, -18, 0, -9), (0, 9, 0, 18)):
+            painter.drawLine(QPointF(point.x() + x1, point.y() + y1), QPointF(point.x() + x2, point.y() + y2))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(qcolor(ACCENT if pressed else MINT))
+        painter.drawEllipse(point, 3.2, 3.2)
+        font = QFont(self.font())
+        font.setPixelSize(10)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        nx = int(round(float(pointer.get("x", 0.5)) * 100))
+        ny = int(round(float(pointer.get("y", 0.5)) * 100))
+        label = "DRAWING" if pressed else f"{nx} · {ny}"
+        label_width = painter.fontMetrics().horizontalAdvance(label) + 18
+        box = QRectF(point.x() + 20, point.y() + 18, label_width, 21)
+        if box.right() > rect.right() - 10:
+            box.moveLeft(point.x() - label_width - 20)
+        if box.bottom() > rect.bottom() - 10:
+            box.moveTop(point.y() - 40)
+        painter.setPen(QPen(qcolor(ACCENT if pressed else "#4B4138"), 1))
+        painter.setBrush(qcolor("#171411", 235))
+        painter.drawRoundedRect(box, 6, 6)
+        painter.setPen(qcolor(ACCENT if pressed else TEXT))
+        painter.drawText(box.adjusted(8, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter, label)
+        painter.restore()
 
     @staticmethod
     def _smooth_path(points: list, rect: QRectF) -> QPainterPath:
@@ -151,6 +219,9 @@ class OverlayToolbar(QWidget):
         self.show()
         self.raise_()
 
+    def set_hint(self, text: str) -> None:
+        self.hint.setText(text)
+
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -193,6 +264,7 @@ class OverlayController:
 
     def show(self, snapshot: dict) -> None:
         self.canvas.set_snapshot(snapshot)
+        self._sync_hint(snapshot)
         self.canvas.show_overlay()
         self.toolbar.show_toolbar()
         self.toolbar.raise_()
@@ -202,7 +274,16 @@ class OverlayController:
         if not self._visible:
             return
         self.canvas.set_snapshot(snapshot)
+        self._sync_hint(snapshot)
         self.toolbar.raise_()
+
+    def _sync_hint(self, snapshot: dict) -> None:
+        if not snapshot.get("gesture_input", True):
+            self.toolbar.set_hint("gesture input off · press G to resume")
+        elif snapshot.get("hand", {}).get("visible"):
+            self.toolbar.set_hint("click-through · fingertip shows the brush ring")
+        else:
+            self.toolbar.set_hint("show your hand to draw on the desktop")
 
     def hide(self) -> None:
         self._visible = False

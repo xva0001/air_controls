@@ -1,6 +1,7 @@
 'use strict';
 
-import { els, handCtx } from '../core/ui.js';
+import { els, handCtx } from '../core/dom.js';
+import { store } from '../core/store.js';
 import { HAND_CONNECTIONS } from '../core/constants.js';
 import { roundedRect } from '../core/utils.js';
 
@@ -31,7 +32,7 @@ export function drawHandPreview(snapshot) {
   if (!handVisible || landmarks.length !== 21) {
     drawHandIconSkeleton(ctx, w, h);
     ctx.fillStyle = '#6d655b'; ctx.font = '500 10px "Segoe UI", system-ui'; ctx.textAlign = 'center';
-    ctx.fillText('No hand in view', w / 2, h / 2 + 34);
+    ctx.fillText(store.config.gesture_input ? 'No hand in view' : 'Gesture input off', w / 2, h / 2 + 34);
     ctx.textAlign = 'start';
     drawPreviewCorners(ctx, w, h, '#3a342d');
     return;

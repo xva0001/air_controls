@@ -45,6 +45,7 @@ FEATURES = {
     "browser_drawing": True,
     "mirror_mode": True,
     "object_tracking": True,
+    "gesture_input_toggle": True,
     "transparent_desktop_overlay": False,
     "os_mouse_control": False,
     "os_navigation": False,
@@ -127,6 +128,11 @@ class WebClient:
         self.demo_mode = self.session.mode
         self.camera_active = False
         self._last_state_sent = 0.0
+        # Browser frames are conflated: while a frame is being recognised, only
+        # the newest arriving frame is kept.  This prevents a backlog of stale
+        # camera frames from producing delayed, "sticky" pointer movement.
+        self.frame_queue: asyncio.Queue[tuple[np.ndarray, int]] = asyncio.Queue(maxsize=1)
+        self.frame_task: asyncio.Task | None = None
 
     async def send(self, payload: dict[str, Any]) -> None:
         if self.closed:
@@ -137,7 +143,13 @@ class WebClient:
             except Exception:
                 self.closed = True
 
-    async def send_state(self, frame_data: str | None = None, *, force: bool = False) -> None:
+    async def send_state(
+        self,
+        frame_data: str | None = None,
+        *,
+        force: bool = False,
+        frame_id: int = 0,
+    ) -> None:
         if self.closed:
             return
         self.sequence += 1
@@ -150,9 +162,12 @@ class WebClient:
         }
         if frame_data:
             payload["frame"] = frame_data
+        if frame_id:
+            # The browser uses this ack to pace camera capture.
+            payload["frame_id"] = frame_id
         await self.send(payload)
 
-    async def handle_frame(self, frame: np.ndarray) -> None:
+    async def handle_frame(self, frame: np.ndarray, frame_id: int = 0) -> None:
         if self.demo_task is not None:
             return
         async with self.processing_lock:
@@ -167,7 +182,54 @@ class WebClient:
                     height=height,
                 )
             await asyncio.to_thread(self.session.process_frame, frame)
-            await self.send_state()
+            await self.send_state(frame_id=frame_id)
+
+    def submit_frame(self, frame: np.ndarray, frame_id: int = 0) -> None:
+        """Queue a frame for the single recognition worker, dropping stale work."""
+        if self.demo_task is not None or self.closed:
+            return
+        if self.frame_task is None or self.frame_task.done():
+            self.frame_task = asyncio.create_task(
+                self._frame_loop(), name="aircanvas-web-frames"
+            )
+        if self.frame_queue.full():
+            try:
+                self.frame_queue.get_nowait()
+                self.frame_queue.task_done()
+            except asyncio.QueueEmpty:
+                pass
+        self.frame_queue.put_nowait((frame, frame_id))
+
+    async def _frame_loop(self) -> None:
+        while not self.closed and self.demo_task is None:
+            try:
+                frame, frame_id = await self.frame_queue.get()
+            except asyncio.CancelledError:
+                break
+            try:
+                await self.handle_frame(frame, frame_id)
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                log.exception("Browser frame processing failed")
+            finally:
+                self.frame_queue.task_done()
+
+    async def stop_frame_worker(self) -> None:
+        task = self.frame_task
+        self.frame_task = None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        while not self.frame_queue.empty():
+            try:
+                self.frame_queue.get_nowait()
+                self.frame_queue.task_done()
+            except asyncio.QueueEmpty:
+                break
 
     async def apply_config(self, patch: dict[str, Any]) -> None:
         patch = dict(patch or {})
@@ -178,6 +240,7 @@ class WebClient:
 
     async def start_demo(self, seek: float = 0.0) -> None:
         await self.stop_demo(notify=False)
+        await self.stop_frame_worker()
         if self.camera_active:
             self.session.close()
             # Recreate the session so a browser->demo switch is clean.
@@ -279,6 +342,7 @@ class WebClient:
     async def cleanup(self) -> None:
         self.closed = True
         await self.stop_demo(notify=False)
+        await self.stop_frame_worker()
         try:
             self.session.close()
         except Exception:
@@ -417,11 +481,12 @@ def create_app() -> FastAPI:
                         continue
                     try:
                         frame = _decode_frame(str(payload.get("image", "")))
-                    except ValueError as exc:
+                        frame_id = int(payload.get("id", 0) or 0)
+                    except (TypeError, ValueError) as exc:
                         await client.send({"type": "error", "message": str(exc)})
                         continue
                     if frame is not None:
-                        await client.handle_frame(frame)
+                        client.submit_frame(frame, frame_id)
                 elif kind == "camera_status":
                     status = str(payload.get("status", "error"))
                     if status not in ("live", "error", "stopped"):
@@ -434,6 +499,8 @@ def create_app() -> FastAPI:
                         height=int(payload.get("height", 0) or 0),
                     )
                     client.camera_active = status == "live"
+                    if status != "live":
+                        await client.stop_frame_worker()
                     await client.send_state()
                 elif kind == "demo":
                     enabled = bool(payload.get("enabled"))
