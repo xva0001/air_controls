@@ -12,8 +12,8 @@ import threading
 import time
 from collections import deque
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
-
 import numpy as np
 
 from .config import GestureSettings, Pose
@@ -138,9 +138,211 @@ def classify_hand(hand: HandObservation, settings: GestureSettings | None = None
     )
 
 
+@dataclass
+class HandSelectionInfo:
+    """Serialisable explanation of the current multi-hand selection."""
+
+    count: int = 0
+    locked: bool = False
+    switching: bool = False
+    handedness: str = ""
+    label: str = "No hands"
+
+    def to_dict(self) -> dict:
+        return {
+            "count": int(self.count),
+            "locked": bool(self.locked),
+            "switching": bool(self.switching),
+            "handedness": self.handedness,
+            "label": self.label,
+        }
+
+
+class HandSelector:
+    """Pick one hand and stay with it.
+
+    MediaPipe can return up to two hands, and per-frame ranking by score makes
+    the pointer jump between them when both are visible ("selection paralysis").
+    This selector locks onto the first useful hand, keeps it while it remains
+    near its previous palm position, and only switches after the alternative has
+    won for several consecutive frames.  A configured dominant hand takes
+    priority; a brief detection dropout does not immediately release the lock.
+    """
+
+    def __init__(
+        self,
+        *,
+        switch_frames: int = 4,
+        grace_seconds: float = 0.28,
+        continuity_radius: float = 0.12,
+    ) -> None:
+        self.switch_frames = max(2, int(switch_frames))
+        self.grace_seconds = max(0.0, float(grace_seconds))
+        self.continuity_radius = max(0.03, float(continuity_radius))
+        self.reset()
+
+    def reset(self) -> None:
+        self.info = HandSelectionInfo()
+        self._locked: HandObservation | None = None
+        self._last_center: tuple[float, float] | None = None
+        self._last_scale = 0.1
+        self._missing_since: float | None = None
+        self._candidate: HandObservation | None = None
+        self._candidate_count = 0
+        self._candidate_center: tuple[float, float] | None = None
+
+    @staticmethod
+    def _center(hand: HandObservation) -> tuple[float, float]:
+        palm = hand.palm_center
+        return palm.x, palm.y
+
+    @staticmethod
+    def _rank(hand: HandObservation) -> float:
+        cx, cy = HandSelector._center(hand)
+        centrality = 1.0 - min(1.0, math.hypot(cx - 0.5, cy - 0.5))
+        return float(hand.score) * 0.6 + centrality * 0.25 + min(0.2, float(hand.scale) * 1.5)
+
+    def _near(self, hand: HandObservation, center: tuple[float, float] | None) -> bool:
+        if center is None:
+            return False
+        cx, cy = self._center(hand)
+        radius = max(self.continuity_radius, self._last_scale * 1.5)
+        return math.hypot(cx - center[0], cy - center[1]) <= radius
+
+    def _same(self, first: HandObservation, second: HandObservation | None) -> bool:
+        if second is None:
+            return False
+        if first.handedness.lower() != second.handedness.lower():
+            return False
+        return self._near(first, self._center(second))
+
+    def _remember(self, hand: HandObservation, now: float) -> None:
+        self._locked = hand
+        self._last_center = self._center(hand)
+        self._last_scale = float(hand.scale)
+        self._missing_since = None
+        self._candidate = None
+        self._candidate_count = 0
+        self._candidate_center = None
+        self.info = HandSelectionInfo(
+            count=max(1, self.info.count),
+            locked=True,
+            switching=False,
+            handedness=hand.handedness,
+            label="",
+        )
+
+    def _find_match(self, pool: list[HandObservation]) -> HandObservation | None:
+        """Find the locked hand in a new frame.
+
+        A unique handedness label is strong evidence even when the palm moved
+        quickly between frames; proximity disambiguates when two hands share a
+        label (for example an unlabelled third-party backend).
+        """
+        if self._locked is None:
+            return None
+        if len(pool) == 1 and pool[0].handedness.lower() == self._locked.handedness.lower():
+            # A unique label is strong evidence even after rapid movement or a
+            # mirroring change.
+            return pool[0]
+        same = [hand for hand in pool if hand.handedness.lower() == self._locked.handedness.lower()]
+        if len(same) == 1:
+            return same[0]
+        return next((hand for hand in same if self._near(hand, self._last_center)), None)
+
+    def select(
+        self,
+        candidates: list[HandObservation],
+        now: float,
+        dominant_hand: str = "auto",
+    ) -> HandObservation | None:
+        count = len(candidates)
+        preferred = (dominant_hand or "auto").lower()
+        pool = candidates
+        if preferred in ("left", "right") and count:
+            matching = [hand for hand in candidates if hand.handedness.lower() == preferred]
+            if matching:
+                pool = matching
+
+        if not pool:
+            if self._locked is not None:
+                if self._missing_since is None:
+                    self._missing_since = now
+                if now - self._missing_since > self.grace_seconds:
+                    self._locked = None
+                    self._last_center = None
+            self._candidate = None
+            self._candidate_count = 0
+            self._candidate_center = None
+            self.info = HandSelectionInfo(count=count, label="No hands" if count == 0 else "Hand hidden")
+            return None
+
+        if self._locked is not None:
+            match = self._find_match(pool)
+            if match is not None:
+                self._remember(match, now)
+                self.info = HandSelectionInfo(
+                    count=count,
+                    locked=True,
+                    switching=False,
+                    handedness=match.handedness,
+                    label=self._label(count, match.handedness, False),
+                )
+                return match
+
+        best = max(pool, key=self._rank)
+        if self._locked is None and self._candidate is None:
+            # First acquisition is immediate; only mid-session changes wait.
+            self._remember(best, now)
+            self.info = HandSelectionInfo(
+                count=count,
+                locked=True,
+                switching=False,
+                handedness=best.handedness,
+                label=self._label(count, best.handedness, False),
+            )
+            return best
+
+        if self._same(best, self._candidate):
+            self._candidate_count += 1
+            self._candidate_center = self._center(best)
+        else:
+            self._candidate = best
+            self._candidate_count = 1
+            self._candidate_center = self._center(best)
+
+        if self._candidate_count >= self.switch_frames:
+            self._remember(best, now)
+            self.info = HandSelectionInfo(
+                count=count,
+                locked=True,
+                switching=False,
+                handedness=best.handedness,
+                label=self._label(count, best.handedness, False),
+            )
+            return best
+
+        self.info = HandSelectionInfo(
+            count=count,
+            locked=False,
+            switching=True,
+            handedness="",
+            label=self._label(count, "", True),
+        )
+        return None
+
+    @staticmethod
+    def _label(count: int, handedness: str, switching: bool) -> str:
+        if count <= 0:
+            return "No hands"
+        plural = "hand" if count == 1 else "hands"
+        if switching:
+            return f"{count} {plural} · choosing…"
+        return f"{count} {plural} · locked {handedness}" if handedness else f"{count} {plural}"
+
+
 class GestureStabilizer:
     """Majority-vote stability filter with a hold duration output.
-
     Directional navigation already has its own debouncing.  This layer removes
     the one-frame flicker that would otherwise start/stop a stroke or produce a
     burst of clicks when two poses are close together.
@@ -232,6 +434,8 @@ class HandTracker:
         self._min_presence = min_presence_confidence
         self._min_tracking = min_tracking_confidence
         self._num_hands = num_hands
+        self._selector = HandSelector()
+        self.selection: dict = HandSelectionInfo().to_dict()
 
     @property
     def ready(self) -> bool:
@@ -290,7 +494,10 @@ class HandTracker:
             image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
             result = self._landmarker.detect_for_video(image, timestamp_ms)
 
+        now_value = time.time() if now is None else float(now)
         if not result.hand_landmarks:
+            self._selector.select([], now_value, dominant_hand)
+            self.selection = self._selector.info.to_dict()
             return None
         candidates: list[HandObservation] = []
         for index, landmark_list in enumerate(result.hand_landmarks):
@@ -307,27 +514,18 @@ class HandTracker:
                 landmarks=[Point(float(lm.x), float(lm.y)) for lm in landmark_list],
                 handedness=label,
                 score=score,
-                timestamp=time.time() if now is None else now,
+                timestamp=now_value,
                 tracking_id=int(index),
             )
             candidates.append(observation)
-        if not candidates:
-            return None
-        preferred = (dominant_hand or "auto").lower()
-        if preferred in ("left", "right"):
-            matching = [c for c in candidates if c.handedness.lower() == preferred]
-            if matching:
-                candidates = matching
-        # Prefer a well-framed hand over a tiny/partial hand.
-        def rank(hand: HandObservation) -> float:
-            cx, cy = hand.palm_center.x, hand.palm_center.y
-            centrality = 1.0 - min(1.0, math.hypot(cx - 0.5, cy - 0.5))
-            return hand.score * 0.55 + centrality * 0.25 + min(0.2, hand.scale * 2.0)
-
-        return max(candidates, key=rank)
+        chosen = self._selector.select(candidates, now_value, dominant_hand)
+        self.selection = self._selector.info.to_dict()
+        return chosen
 
     def close(self) -> None:
         with self._lock:
+            self._selector.reset()
+            self.selection = self._selector.info.to_dict()
             if self._landmarker is not None:
                 try:
                     self._landmarker.close()

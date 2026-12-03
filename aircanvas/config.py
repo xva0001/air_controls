@@ -73,31 +73,49 @@ class GestureSettings:
     smoothing: float = 0.55
     pinch_sensitivity: float = 1.0
     stability_frames: int = 5
+    # A new pose must remain the majority candidate for this long before it can
+    # replace the stable pose.  This suppresses mid-transition misreads.
+    transition_settle_ms: int = 60
     nav_sensitivity: float = 1.0
     nav_hold_ms: int = 280
     nav_cooldown_ms: int = 1000
     right_click_hold_ms: int = 420
     cursor_smoothing: float = 0.62
+    # Fraction of the camera frame skipped at each edge when mapping the hand to
+    # the canvas.  A larger margin makes the corners reachable without moving
+    # the hand to the physical edge of the camera image.
+    edge_margin: float = 0.12
     dominant_hand: str = "auto"  # auto | left | right
     left_handed: bool = False
     draw_pose: str = Pose.POINT.value
     click_pose: str = Pose.PINCH.value
     right_click_pose: str = Pose.PEACE.value
     nav_pose: str = Pose.OPEN_PALM.value
-    page_pose: str = Pose.PEACE.value
+    # Three fingers follows the trackpad convention for page navigation and
+    # removes the old two-finger right-click / page-swipe collision.
+    page_pose: str = Pose.THREE.value
     show_gesture_trail: bool = True
     selection_hold_ms: int = 260
+    # A click must be released for this long before another click can fire.
+    click_rearm_ms: int = 160
+    # Movement below this normalised distance is treated as hand tremor during
+    # a press, so a click does not turn into a micro-drag.
+    drag_threshold: float = 0.012
 
     def validate(self) -> GestureSettings:
         self.smoothing = _clamp(float(self.smoothing), 0.0, 0.95)
         self.pinch_sensitivity = _clamp(float(self.pinch_sensitivity), 0.55, 1.8)
         self.stability_frames = int(_clamp(int(self.stability_frames), 3, 11))
+        self.transition_settle_ms = int(_clamp(int(self.transition_settle_ms), 0, 300))
         self.nav_sensitivity = _clamp(float(self.nav_sensitivity), 0.5, 1.8)
         self.nav_hold_ms = int(_clamp(int(self.nav_hold_ms), 120, 900))
         self.nav_cooldown_ms = int(_clamp(int(self.nav_cooldown_ms), 300, 3000))
         self.right_click_hold_ms = int(_clamp(int(self.right_click_hold_ms), 200, 1500))
         self.cursor_smoothing = _clamp(float(self.cursor_smoothing), 0.0, 0.95)
+        self.edge_margin = _clamp(float(self.edge_margin), 0.0, 0.30)
         self.selection_hold_ms = int(_clamp(int(self.selection_hold_ms), 100, 800))
+        self.click_rearm_ms = int(_clamp(int(self.click_rearm_ms), 60, 600))
+        self.drag_threshold = _clamp(float(self.drag_threshold), 0.0, 0.06)
         if self.dominant_hand not in ("auto", "left", "right"):
             self.dominant_hand = "auto"
         for attr in ("draw_pose", "click_pose", "right_click_pose", "nav_pose", "page_pose"):
@@ -115,6 +133,9 @@ class AppConfig:
     show_landmarks: bool = True
     mirror_camera: bool = True
     show_camera_pip: bool = True
+    # Master switch for gesture input.  When false the camera may keep running,
+    # but hand frames are ignored and the interface falls back to mouse/keyboard.
+    gesture_input: bool = True
     os_mouse: bool = False
     os_navigation: bool = False
     camera_index: int = 0
@@ -145,6 +166,7 @@ class AppConfig:
             self.hand_device = "auto"
         self.hand_model_path = str(self.hand_model_path or "").strip()
         self.hand_detector_path = str(self.hand_detector_path or "").strip()
+        self.gesture_input = bool(self.gesture_input)
         self.brush_width = _clamp(float(self.brush_width), 1.0, 24.0)
         if not isinstance(self.brush_color, str) or not self.brush_color.startswith("#"):
             self.brush_color = "#ff6b57"

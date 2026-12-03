@@ -61,12 +61,15 @@ class NavigationController:
         self._pose = Pose.NONE.value
         self._anchor: Point | None = None
         self._armed_at: float | None = None
+        self._armed_since: float | None = None
         self._last_emit = -999.0
         self._await_release = False
         self._last_action = ""
         self._last_action_at = -999.0
         self._last_pointer = Point(0.5, 0.5)
         self._last_direction = ""
+        self._pending_direction = ""
+        self._pending_count = 0
 
     @property
     def cooldown_remaining(self) -> float:
@@ -88,44 +91,75 @@ class NavigationController:
             return None, NavTelemetry(hint="Switch to Navigate to use swipes")
         nav_pose = self.settings.nav_pose
         page_pose = self.settings.page_pose
-        eligible = pose in (nav_pose, page_pose)
+        eligible_poses = (nav_pose, page_pose)
+        eligible = pose in eligible_poses
         if not eligible:
-            if pose in (Pose.NONE.value, Pose.FIST.value):
-                self._await_release = False
+            # Any non-eligible pose counts as releasing the navigation pose,
+            # including point/peace, not just fist/none.
+            self._await_release = False
             self._pose = pose
             self._anchor = None
             self._armed_at = None
+            self._armed_since = None
+            self._pending_direction = ""
+            self._pending_count = 0
             self._last_direction = ""
             return None, self._telemetry(0.0, "Hold an open palm, then swipe", now)
 
         if pose != self._pose:
-            self._pose = pose
-            self._anchor = pointer
-            self._armed_at = now
-            self._await_release = False
-            self._last_direction = ""
+            # Open-palm and three-finger poses often flicker into each other.
+            # Once a swipe is being armed, keep the original command pose until
+            # the user releases, instead of resetting the anchor mid-gesture.
+            if self._armed_at is not None and not self._await_release and self._pose in eligible_poses:
+                pose = self._pose
+            else:
+                self._pose = pose
+                self._anchor = pointer
+                self._armed_at = now
+                self._armed_since = None
+                self._await_release = False
+                self._last_direction = ""
+                self._pending_direction = ""
+                self._pending_count = 0
         if self._anchor is None or self._armed_at is None:
             self._anchor = pointer
             self._armed_at = now
+            self._armed_since = None
 
         hold_s = self.settings.nav_hold_ms / 1000.0
         elapsed = now - self._armed_at
         armed = elapsed >= hold_s and not self._await_release
         progress = min(1.0, elapsed / max(hold_s, 0.01))
+        # A short settle window after the ring fills: the hand has just stopped
+        # moving for the hold, and its residual tremor must not pick a random
+        # direction.  The anchor is not moved during this window, so a
+        # deliberate swipe immediately after the hold still counts.
+        settle_s = 0.06
+        threshold = 0.115 / max(0.5, self.settings.nav_sensitivity)
+        settling = False
         if not armed:
             # Movement during the arming hold must not count as a swipe;
             # otherwise ordinary repositioning would trigger navigation.
             self._anchor = pointer
+            self._armed_since = None
+        elif self._armed_since is None:
+            self._armed_since = now
+            self._anchor = pointer
+            settling = True
+        elif now - self._armed_since < settle_s:
+            settling = (
+                abs(pointer.x - self._anchor.x) < threshold * 0.4
+                and abs(pointer.y - self._anchor.y) < threshold * 0.4
+            )
         dx = pointer.x - self._anchor.x
         dy = pointer.y - self._anchor.y
-        threshold = 0.115 / max(0.5, self.settings.nav_sensitivity)
 
         event: NavEvent | None = None
         cooldown = self.settings.nav_cooldown_ms / 1000.0
         still_cooling = now - self._last_emit < cooldown
-        if armed and not still_cooling and max(abs(dx), abs(dy)) >= threshold:
-            direction = ""
-            action = ""
+        direction = ""
+        action = ""
+        if armed and not settling and not still_cooling and max(abs(dx), abs(dy)) >= threshold:
             if pose == page_pose:
                 if abs(dx) >= abs(dy) * 0.75:
                     direction = "left" if dx < 0 else "right"
@@ -137,7 +171,15 @@ class NavigationController:
                 elif abs(dy) > abs(dx) * 1.05:
                     direction = "up" if dy < 0 else "down"
                     action = NavAction.SCROLL_UP.value if dy < 0 else NavAction.SCROLL_DOWN.value
-            if action:
+        if direction:
+            # Two consecutive frames must agree; a single noisy frame cannot
+            # choose the swipe axis.
+            if direction == self._pending_direction:
+                self._pending_count += 1
+            else:
+                self._pending_direction = direction
+                self._pending_count = 1
+            if action and self._pending_count >= 2:
                 event = NavEvent(action=action, direction=direction, pose=pose, at=now)
                 self._last_emit = now
                 self._last_action = action
@@ -147,6 +189,12 @@ class NavigationController:
                 self._cooldown_until = now + cooldown
                 self._anchor = pointer
                 self._armed_at = now
+                self._armed_since = None
+                self._pending_direction = ""
+                self._pending_count = 0
+        else:
+            self._pending_direction = ""
+            self._pending_count = 0
 
         hint = "Swipe deliberately in a direction"
         if self._await_release:
@@ -198,7 +246,16 @@ class GestureMapper:
             return Point(0.5, 0.5)
         return hand.palm_center
 
-    def viewport(self, point: Point, margin: float = 0.045) -> Point:
+    def viewport(self, point: Point, margin: float | None = None) -> Point:
+        """Map camera-normalised coordinates to the interaction viewport.
+
+        ``margin`` insets the usable camera area proportionally.  The default
+        comes from ``gesture.edge_margin`` so a user can make the canvas edges
+        easier to reach without moving the hand to the literal camera border.
+        """
+        if margin is None:
+            margin = float(getattr(self.settings, "edge_margin", 0.0) or 0.0)
+        margin = max(0.0, min(0.30, margin))
         return Point(map_axis(point.x, margin), map_axis(point.y, margin))
 
     def role_for_pose(self, pose: str) -> str | None:
@@ -238,7 +295,14 @@ class MouseUpdate:
 
 
 class MouseController:
-    """Tool-specific pinch click/drag + two-finger right-click state machine."""
+    """Tool-specific pinch click/drag + two-finger right-click state machine.
+
+    The controller deliberately treats a click as a *latched* action:
+    a press is followed by a short re-arm period, so a one-frame pose flicker
+    cannot emit two clicks.  While the press is still inside the tremor radius,
+    the reported pointer is frozen at the press origin, which prevents a click
+    from drifting into a micro-drag.
+    """
 
     def __init__(self, settings: GestureSettings | None = None) -> None:
         self.settings = settings or GestureSettings()
@@ -247,6 +311,13 @@ class MouseController:
         self._right_sent = False
         self._last_left_event_at = -999.0
         self._last_right_event_at = -999.0
+        self._armed = True
+        self._released_at: float | None = None
+        self._press_origin: Point | None = None
+
+    @property
+    def rearm_seconds(self) -> float:
+        return max(0.0, self.settings.click_rearm_ms / 1000.0)
 
     def update_settings(self, settings: GestureSettings) -> None:
         self.settings = settings
@@ -255,6 +326,9 @@ class MouseController:
         self._pressed = False
         self._right_armed_at = None
         self._right_sent = False
+        self._armed = True
+        self._released_at = None
+        self._press_origin = None
 
     def release(self, now: float) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
@@ -263,6 +337,9 @@ class MouseController:
             self._pressed = False
         self._right_armed_at = None
         self._right_sent = False
+        self._armed = False
+        self._released_at = None
+        self._press_origin = None
         return events
 
     def update(
@@ -279,19 +356,44 @@ class MouseController:
             return MouseUpdate(point, mapped, False, events, "Mouse control is available in Mouse tool")
         pose = gesture.stable if gesture else Pose.NONE.value
         raw = gesture.raw if gesture else Pose.NONE.value
+        held_s = float(getattr(gesture, "held_s", 0.0) or 0.0) if gesture else 0.0
+        pose_ready = held_s * 1000.0 >= float(self.settings.transition_settle_ms)
         events: list[dict[str, Any]] = []
         click_pose = self.settings.click_pose
         right_pose = self.settings.right_click_pose
+        # ``set_tool`` may release with a wall clock while a caller supplies a
+        # synthetic timeline.  Clamp a future re-arm stamp instead of locking
+        # the click path until wall-clock catches up.
+        if self._released_at is not None and self._released_at > now + 1.0:
+            self._released_at = now
+        if (
+            not self._pressed
+            and not self._armed
+            and self._released_at is not None
+            and now - self._released_at >= self.rearm_seconds
+        ):
+            self._armed = True
 
-        # Click/drag starts on the stable click pose.  A tiny minimum interval
-        # avoids duplicate events while the stabiliser settles.
-        if pose == click_pose and not self._pressed and now - self._last_left_event_at > 0.18:
+        if pose != click_pose:
+            if self._pressed:
+                self._pressed = False
+                self._press_origin = None
+                events.append({"kind": "mouse_left_up", "x": point.x, "y": point.y, "at": now})
+                self._released_at = now
+                self._armed = False
+            elif self._released_at is None:
+                self._released_at = now
+        elif (
+            not self._pressed
+            and self._armed
+            and pose_ready
+            and now - self._last_left_event_at > 0.18
+        ):
             self._pressed = True
+            self._armed = False
+            self._press_origin = point
             self._last_left_event_at = now
             events.append({"kind": "mouse_left_down", "x": point.x, "y": point.y, "at": now})
-        elif pose != click_pose and self._pressed:
-            self._pressed = False
-            events.append({"kind": "mouse_left_up", "x": point.x, "y": point.y, "at": now})
 
         if pose == right_pose:
             if self._right_armed_at is None:
@@ -310,6 +412,14 @@ class MouseController:
             self._right_armed_at = None
             self._right_sent = False
 
+        out_point = point
+        if self._pressed and self._press_origin is not None:
+            if point.distance(self._press_origin) <= max(0.0, float(self.settings.drag_threshold)):
+                out_point = self._press_origin
+            else:
+                # Real movement begins a drag; stop pinning the pointer.
+                self._press_origin = None
+
         hint = "Pinch to click, hold to drag"
         if pose == click_pose:
             hint = "Pinching - release to drop"
@@ -317,4 +427,4 @@ class MouseController:
             hint = "Hold two fingers for right-click"
         elif raw != pose and raw != Pose.NONE.value:
             hint = "Hold the gesture steady"
-        return MouseUpdate(point=point, mapped=mapped, pressed=self._pressed, events=events, hint=hint)
+        return MouseUpdate(point=out_point, mapped=mapped, pressed=self._pressed, events=events, hint=hint)

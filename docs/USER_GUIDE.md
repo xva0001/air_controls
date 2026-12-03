@@ -62,7 +62,7 @@ python run_web.py --open
 
 - **Built-in canvas** (desktop and web): draw on the cream artboard.
 - **Desktop overlay** (desktop only): draws over other applications in a transparent, click-through layer. The small floating toolbar controls Undo, Clear and Exit.
-- **Navigate**: open-palm swipes; two-finger page swipes.
+- **Navigate**: open-palm swipes; three-finger page swipes.
 - **Mouse**: virtual/OS cursor, pinch click/drag.
 
 ### Mirror Mode
@@ -78,14 +78,14 @@ python run_web.py --open
 | --- | --- | --- |
 | Draw | Point | Freehand stroke |
 | Navigate | Open palm + hold + swipe | Scroll / back / forward |
-| Navigate | Two fingers + hold + horizontal swipe | Previous / next page |
+| Navigate | Three fingers + hold + horizontal swipe | Previous / next page |
 | Mouse | Pinch | Left click; keep pinched to drag |
 | Mouse | Two fingers held | Right click |
 | Annotate | Point | Draw on the camera image |
 | Track | Point loop + hold | Select and track an object |
 | Track | Pinch on a marker | Remove it |
 
-Shortcuts: `1` Screen, `2` Mirror, `D` Draw, `N` Navigate, `M` Mouse, `A` Annotate, `T` Track, `F1` help, `Ctrl+Z` undo, `Ctrl+Shift+Z` redo, `Ctrl+S` export.
+Shortcuts: `1` Screen, `2` Mirror, `D` Draw, `N` Navigate, `M` Mouse, `A` Annotate, `T` Track, `G` gesture input on/off (web and desktop), `H` gesture guide (web), `F1` help, `Ctrl+Z` undo, `Ctrl+Shift+Z` redo, `Ctrl+S` export.
 
 ---
 
@@ -94,9 +94,15 @@ Shortcuts: `1` Screen, `2` Mirror, `D` Draw, `N` Navigate, `M` Mouse, `A` Annota
 - Use even, front lighting; avoid a bright window directly behind you.
 - Keep your whole hand in the frame, roughly 40–100 cm from the camera.
 - Hold a pose for a moment. The stabiliser deliberately ignores one-frame flicker.
+- With two hands in view, keep the hand you want to use visible; AirCanvas locks onto it and waits before switching.
+- The stage draws a guide cursor and full-surface axis lines for the mouse. Press `H` to show the on-stage gesture cheat sheet.
+- Press `G` (or use **Input → Gesture input**) to pause hand control; the canvas then accepts mouse strokes.
 - Do not move your hand while arming navigation; move only after the ring fills.
 - For a circle, draw one continuous loop and stop briefly. Overshoot is tolerated.
 - For tracking, circle the whole object and hold still until the marker appears.
+- If screen corners are hard to reach, raise **Edge reach**: the central camera area is stretched over the whole canvas.
+- If a gesture transition causes a stray dot or click, raise **Pose settle** slightly; 60–100 ms is usually enough.
+- On the Desktop overlay, the fingertip now shows a brush ring, crosshair and coordinate label, so you can see where the stroke will land.
 - If the hand feels mirrored, toggle **Mirror camera** in the inspector.
 - Left-handed? Enable **Left-handed layout** to move the controls to your preferred side.
 
@@ -170,7 +176,8 @@ If you expose the web service to a network, you take on authentication, TLS and 
 
 You do not need a camera to use the app:
 
-- Use the mouse to draw/annotate.
+- Use the mouse to draw/annotate. When gesture input is off, no camera is available or no hand is visible, the Mouse and Navigate tools also accept mouse strokes.
+- Use `G` to pause/resume gestures and `H` to toggle the visual guide.
 - Use keyboard shortcuts for modes, tools, undo/redo, help and export.
 - Use the tracking list × buttons to remove markers.
 - Choose the simulated feed to see the full gesture feedback and tracking pipeline.

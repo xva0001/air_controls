@@ -1,18 +1,23 @@
 'use strict';
 
-import { state } from '../core/state.js';
-import { els, stageCtx, stageMetrics, toast } from '../core/ui.js';
+import { store } from '../core/store.js';
+import { els, stageCtx, stageMetrics } from '../core/dom.js';
 import { HAND_CONNECTIONS } from '../core/constants.js';
 import { hexToRgba, roundedRect } from '../core/utils.js';
+import { mouseCursorVisible } from '../core/derive.js';
+import { toast } from '../core/ui.js';
 
-/** Canvas stage renderer. Pure drawing functions live here; no network state. */
-/* ------------------------------------------------------------------ rendering */
+/** Canvas stage renderer. Pure drawing functions; no network state. */
+
 export function syncCanvasSize() {
+  if (!els.stageCanvas || !els.stageShell) return;
   const rect = els.stageShell.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   if (stageMetrics.w === rect.width && stageMetrics.h === rect.height && stageMetrics.dpr === dpr) return;
-  stageMetrics.w = rect.width; stageMetrics.h = rect.height; stageMetrics.dpr = dpr;
+  stageMetrics.w = rect.width;
+  stageMetrics.h = rect.height;
+  stageMetrics.dpr = dpr;
   els.stageCanvas.width = Math.round(rect.width * dpr);
   els.stageCanvas.height = Math.round(rect.height * dpr);
   stageCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -30,8 +35,8 @@ export function renderStage(ctx, width, height, exported) {
   const dpr = exported ? 1 : stageMetrics.dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
-  const snapshot = state.snapshot;
-  const mode = state.config.mode;
+  const snapshot = store.snapshot;
+  const mode = store.config.mode;
   if (mode === 'mirror') drawMirror(ctx, width, height, snapshot, exported);
   else drawScreen(ctx, width, height, snapshot, exported);
   drawRipples(ctx, width, height, mode);
@@ -46,14 +51,16 @@ function paperRect(width, height) {
 
 function drawScreen(ctx, width, height, snapshot, exported) {
   roundedRect(ctx, 0, 0, width, height, 18);
-  ctx.fillStyle = '#0c0b0a'; ctx.fill();
+  ctx.fillStyle = '#0c0b0a';
+  ctx.fill();
   const paper = paperRect(width, height);
   ctx.save();
   ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 28; ctx.shadowOffsetY = 7;
   roundedRect(ctx, paper.x, paper.y, paper.w, paper.h, 10);
   const grad = ctx.createLinearGradient(paper.x, paper.y, paper.x + paper.w, paper.y + paper.h);
   grad.addColorStop(0, '#f4efe6'); grad.addColorStop(.6, '#f0ebe1'); grad.addColorStop(1, '#e7e0d4');
-  ctx.fillStyle = grad; ctx.fill();
+  ctx.fillStyle = grad;
+  ctx.fill();
   ctx.shadowColor = 'transparent';
   ctx.strokeStyle = '#cec5b7'; ctx.lineWidth = 1; ctx.stroke();
   ctx.clip();
@@ -63,15 +70,17 @@ function drawScreen(ctx, width, height, snapshot, exported) {
   if (!exported) {
     drawCursor(ctx, paper, snapshot);
     drawNavHud(ctx, paper, snapshot);
-    if (state.config.show_camera_pip) drawPip(ctx, paper, snapshot, width, height);
+    if (store.config.show_camera_pip) drawPip(ctx, paper, snapshot, width, height);
     if (!(snapshot?.drawing?.strokes || []).length) drawPaperHint(ctx, paper);
+    drawMouseCursor(ctx, paper);
   }
   ctx.restore();
 }
 
 function drawMirror(ctx, width, height, snapshot, exported) {
   roundedRect(ctx, 0, 0, width, height, 18);
-  ctx.fillStyle = '#0d0c0b'; ctx.fill();
+  ctx.fillStyle = '#0d0c0b';
+  ctx.fill();
   const area = { x: 12, y: 12, w: width - 24, h: height - 24 };
   const media = currentMedia();
   const size = mediaSize(media);
@@ -92,7 +101,7 @@ function drawMirror(ctx, width, height, snapshot, exported) {
   roundedRect(ctx, video.x, video.y, video.w, video.h, 11);
   ctx.clip();
   if (media && size.w && size.h) {
-    drawImageContain(ctx, media, size, video, !state.demo && state.config.mirror_camera);
+    drawImageContain(ctx, media, size, video, !store.demo.active && store.config.mirror_camera);
     const top = ctx.createLinearGradient(0, video.y, 0, video.y + 150);
     top.addColorStop(0, 'rgba(0,0,0,.5)'); top.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = top; ctx.fillRect(video.x, video.y, video.w, 150);
@@ -105,10 +114,11 @@ function drawMirror(ctx, width, height, snapshot, exported) {
   drawStrokes(ctx, video, snapshot?.drawing, true);
   drawTracks(ctx, video, snapshot);
   drawSelection(ctx, video, snapshot);
-  if (!exported && state.config.show_landmarks) drawHand(ctx, video, snapshot);
+  if (!exported && store.config.show_landmarks) drawHand(ctx, video, snapshot);
   if (!exported) {
     drawCursor(ctx, video, snapshot);
     drawMirrorHint(ctx, video, snapshot);
+    drawMouseCursor(ctx, video);
   }
   ctx.restore();
   roundedRect(ctx, video.x, video.y, video.w, video.h, 11);
@@ -117,7 +127,7 @@ function drawMirror(ctx, width, height, snapshot, exported) {
 }
 
 function currentMedia() {
-  if (state.demo) return state.demoImage;
+  if (store.demo.active) return store.demo.image;
   if (els.cameraVideo.readyState >= 2 && els.cameraVideo.videoWidth) return els.cameraVideo;
   return null;
 }
@@ -182,10 +192,10 @@ function drawPaperHint(ctx, rect) {
   ctx.save();
   ctx.fillStyle = '#8c8477';
   ctx.font = '500 13px "Segoe UI", system-ui, sans-serif';
-  ctx.fillText('Point to draw in the air.', rect.x + 44, rect.y + 64);
-  ctx.fillText('Use the mouse as an alternative.', rect.x + 44, rect.y + 84);
+  ctx.fillText('Point to draw in the air — or use the mouse.', rect.x + 44, rect.y + 64);
+  ctx.fillText('A guide follows the mouse and fingertip.', rect.x + 44, rect.y + 84);
   ctx.fillStyle = '#a99f90'; ctx.font = '400 10px "Segoe UI", system-ui, sans-serif';
-  ctx.fillText('Smart shapes corrects deliberate circles when enabled.', rect.x + 44, rect.y + 106);
+  ctx.fillText('Press H for the gesture guide, G to toggle gesture input.', rect.x + 44, rect.y + 106);
   ctx.restore();
 }
 
@@ -200,14 +210,14 @@ function drawPip(ctx, rect, snapshot, width, height) {
   const media = currentMedia();
   const size = mediaSize(media);
   if (media && size.w && size.h) {
-    drawImageCover(ctx, media, size, pip, !state.demo && state.config.mirror_camera);
+    drawImageCover(ctx, media, size, pip, !store.demo.active && store.config.mirror_camera);
   } else {
     ctx.fillStyle = '#171411'; ctx.fillRect(pip.x, pip.y, pip.w, pip.h);
     ctx.fillStyle = '#6d655b'; ctx.font = '600 9px "Segoe UI", system-ui'; ctx.textAlign = 'center';
     ctx.fillText('CAMERA OFF', pip.x + pip.w / 2, pip.y + pip.h / 2 + 4);
     ctx.textAlign = 'start';
   }
-  if (state.config.show_landmarks && snapshot?.hand?.visible) drawHand(ctx, pip, snapshot, true);
+  if (store.config.show_landmarks && snapshot?.hand?.visible) drawHand(ctx, pip, snapshot, true);
   ctx.restore();
   roundedRect(ctx, pip.x, pip.y, pip.w, pip.h, 10);
   ctx.strokeStyle = '#4a4036'; ctx.lineWidth = 1; ctx.stroke();
@@ -301,22 +311,73 @@ function drawHand(ctx, rect, snapshot, compact = false) {
   ctx.restore();
 }
 
+/** A mouse/finger-tip guide: crosshair, brush-size ring and coordinate readout. */
+function drawMouseCursor(ctx, rect) {
+  if (!mouseCursorVisible()) return;
+  const m = store.mouse;
+  const x = rect.x + Math.max(0, Math.min(1, m.x)) * rect.w;
+  const y = rect.y + Math.max(0, Math.min(1, m.y)) * rect.h;
+  const diameter = Math.max(
+    4,
+    Math.min(90, Number(store.config.brush_width || 5) * Math.min(rect.w, rect.h) / 870 * 1.25),
+  );
+  const active = !!store.drawingSession;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(rect.x, rect.y, rect.w, rect.h);
+  ctx.clip();
+  // Position guides across the drawing surface.
+  ctx.strokeStyle = active ? 'rgba(240,113,87,.38)' : 'rgba(60,48,38,.22)';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([2, 7]);
+  ctx.beginPath(); ctx.moveTo(x, rect.y + 2); ctx.lineTo(x, rect.y + rect.h - 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(rect.x + 2, y); ctx.lineTo(rect.x + rect.w - 2, y); ctx.stroke();
+  ctx.setLineDash([]);
+  // Brush ring: dark halo underneath for paper, light ring on top for video.
+  ctx.beginPath(); ctx.arc(x, y, diameter / 2 + 1.6, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(18,14,11,.42)'; ctx.lineWidth = 3.2; ctx.stroke();
+  ctx.strokeStyle = active ? '#f07157' : 'rgba(255,250,244,.96)';
+  ctx.lineWidth = 1.5; ctx.stroke();
+  // Crosshair ticks.
+  ctx.strokeStyle = active ? '#f07157' : 'rgba(30,24,20,.8)';
+  ctx.lineWidth = 1.4;
+  for (const [x1, y1, x2, y2] of [[-11, 0, -5, 0], [5, 0, 11, 0], [0, -11, 0, -5], [0, 5, 0, 11]]) {
+    ctx.beginPath(); ctx.moveTo(x + x1, y + y1); ctx.lineTo(x + x2, y + y2); ctx.stroke();
+  }
+  ctx.fillStyle = active ? '#f07157' : '#fffaf3';
+  ctx.beginPath(); ctx.arc(x, y, 2.4, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(18,14,11,.55)'; ctx.lineWidth = 1; ctx.stroke();
+  // Coordinate readout follows the pointer but stays inside the surface.
+  const label = active ? 'DRAWING' : `${Math.round(m.x * 100)} · ${Math.round(m.y * 100)}`;
+  ctx.font = '700 9px "Segoe UI", system-ui, sans-serif';
+  const tw = ctx.measureText(label).width + 14;
+  const lx = Math.max(rect.x + 6, Math.min(rect.x + rect.w - tw - 6, x + 16));
+  const ly = Math.max(rect.y + 6, Math.min(rect.y + rect.h - 24, y + 16));
+  roundedRect(ctx, lx, ly, tw, 19, 6);
+  ctx.fillStyle = 'rgba(18,15,12,.88)'; ctx.fill();
+  ctx.strokeStyle = active ? 'rgba(240,113,87,.65)' : 'rgba(255,255,255,.18)';
+  ctx.lineWidth = 1; ctx.stroke();
+  ctx.fillStyle = active ? '#f07157' : '#f4efe5';
+  ctx.fillText(label, lx + 7, ly + 13);
+  ctx.restore();
+}
+
 function drawCursor(ctx, rect, snapshot) {
   const pointer = snapshot?.pointer;
-  if (!pointer?.visible) { state.trail = []; return; }
+  if (!pointer?.visible || mouseCursorVisible()) { store.trail = []; return; }
   const point = { x: rect.x + Number(pointer.x) * rect.w, y: rect.y + Number(pointer.y) * rect.h };
-  if (!state.lastPointer || Math.hypot(state.lastPointer.x - point.x, state.lastPointer.y - point.y) > 1.2) {
-    state.trail.push({ ...point, at: performance.now() });
-    if (state.trail.length > 18) state.trail.shift();
-    state.lastPointer = point;
+  if (!store.lastPointer || Math.hypot(store.lastPointer.x - point.x, store.lastPointer.y - point.y) > 1.2) {
+    store.trail.push({ ...point, at: performance.now() });
+    if (store.trail.length > 18) store.trail.shift();
+    store.lastPointer = point;
   }
   const now = performance.now();
-  for (let i = 1; i < state.trail.length; i++) {
-    const age = now - state.trail[i].at;
+  for (let i = 1; i < store.trail.length; i++) {
+    const age = now - store.trail[i].at;
     if (age > 380) continue;
     ctx.strokeStyle = `rgba(240,113,87,${0.22 * (1 - age / 380)})`;
     ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(state.trail[i - 1].x, state.trail[i - 1].y); ctx.lineTo(state.trail[i].x, state.trail[i].y); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(store.trail[i - 1].x, store.trail[i - 1].y); ctx.lineTo(store.trail[i].x, store.trail[i].y); ctx.stroke();
   }
   ctx.save();
   const kind = pointer.kind || 'crosshair';
@@ -346,7 +407,7 @@ function drawCursor(ctx, rect, snapshot) {
     ctx.beginPath(); ctx.arc(point.x, point.y, 3.4, 0, Math.PI * 2); ctx.fill();
     if (kind === 'crosshair') {
       ctx.strokeStyle = 'rgba(244,239,229,.55)'; ctx.lineWidth = 1;
-      for (const [x1, y1, x2, y2] of [[-17,0,-14,0],[14,0,17,0],[0,-17,0,-14],[0,14,0,17]]) {
+      for (const [x1, y1, x2, y2] of [[-17, 0, -14, 0], [14, 0, 17, 0], [0, -17, 0, -14], [0, 14, 0, 17]]) {
         ctx.beginPath(); ctx.moveTo(point.x + x1, point.y + y1); ctx.lineTo(point.x + x2, point.y + y2); ctx.stroke();
       }
     }
@@ -413,7 +474,7 @@ function drawSelection(ctx, rect, snapshot) {
 }
 
 function drawNavHud(ctx, rect, snapshot) {
-  if (state.config.tool !== 'navigate') return;
+  if (store.config.tool !== 'navigate' || store.config.mode !== 'screen') return;
   const nav = snapshot?.nav || {};
   const hint = nav.hint || 'Hold an open palm, then swipe';
   const progress = Number(nav.progress || 0);
@@ -430,7 +491,7 @@ function drawNavHud(ctx, rect, snapshot) {
 
 function drawMirrorHint(ctx, rect, snapshot) {
   let text = '';
-  if (state.config.mirror_tool === 'track') {
+  if (store.config.mirror_tool === 'track') {
     if ((snapshot?.selection?.points || []).length) text = snapshot.selection.hint || 'Hold still to lock the selection';
     else if ((snapshot?.tracks || []).length) text = 'Pinch a marker to remove it · or use the tracking panel';
     else text = 'Trace a loop around any object to track it';
@@ -439,7 +500,7 @@ function drawMirrorHint(ctx, rect, snapshot) {
       ? 'Annotate the live feed · Smart shapes can correct circles'
       : 'Point to annotate the feed · your marks stay aligned to the video';
   }
-  drawBottomPill(ctx, rect, text, state.config.mirror_tool === 'track' ? '#74d7b6' : '#f07157');
+  drawBottomPill(ctx, rect, text, store.config.mirror_tool === 'track' ? '#74d7b6' : '#f07157');
 }
 
 function drawBottomPill(ctx, rect, text, tone) {
@@ -451,19 +512,6 @@ function drawBottomPill(ctx, rect, text, tone) {
   ctx.fillStyle = 'rgba(16,14,12,.9)'; ctx.fill(); ctx.strokeStyle = '#3b342c'; ctx.lineWidth = 1; ctx.stroke();
   ctx.fillStyle = tone; ctx.beginPath(); ctx.arc(x + 14, y + 13.5, 2.5, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = '#c9c1b5'; ctx.fillText(text, x + 24, y + 17);
-  ctx.restore();
-}
-
-function drawStageChip(ctx, x, y, text, color, compact) {
-  ctx.save();
-  ctx.font = `700 ${compact ? 7 : 8}px "Segoe UI", system-ui`;
-  const w = ctx.measureText(text).width + (compact ? 18 : 28);
-  const h = compact ? 19 : 22;
-  roundedRect(ctx, x, y, w, h, 5);
-  ctx.fillStyle = 'rgba(16,14,12,.82)'; ctx.fill();
-  ctx.strokeStyle = hexToRgba(color, .32); ctx.lineWidth = 1; ctx.stroke();
-  if (!compact) { ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x + 11, y + h / 2, 2.4, 0, Math.PI * 2); ctx.fill(); }
-  ctx.fillStyle = color; ctx.fillText(text, x + (compact ? 8 : 19), y + (compact ? 13 : 15));
   ctx.restore();
 }
 
@@ -494,10 +542,10 @@ function drawShotCorners(ctx, rect) {
 
 function drawRipples(ctx, width, height, mode) {
   const now = performance.now();
-  state.ripples = state.ripples.filter((ripple) => now - ripple.at < 680);
-  if (!state.ripples.length) return;
+  store.ripples = store.ripples.filter((ripple) => now - ripple.at < 680);
+  if (!store.ripples.length) return;
   const rect = mode === 'mirror' ? activeRect() : paperRect(width, height);
-  for (const ripple of state.ripples) {
+  for (const ripple of store.ripples) {
     const age = (now - ripple.at) / 680;
     const x = rect.x + ripple.x * rect.w, y = rect.y + ripple.y * rect.h;
     const color = ripple.button === 'right' ? '#64a9e5' : '#f07157';
@@ -512,15 +560,18 @@ function drawRipples(ctx, width, height, mode) {
 
 export function activeRect() {
   const width = stageMetrics.w, height = stageMetrics.h;
-  if (state.config.mode === 'screen') return paperRect(width, height);
+  if (!width || !height) return null;
+  if (store.config.mode === 'screen') return paperRect(width, height);
   const area = { x: 12, y: 12, w: width - 24, h: height - 24 };
   const media = currentMedia();
   const size = mediaSize(media);
   return containRect(size.w || 16, size.h || 9, area);
 }
+
 /* ------------------------------------------------------------------ export */
 export function exportPng() {
   const canvas = document.getElementById('exportCanvas');
+  if (!canvas) return;
   const width = 1920, height = 1080;
   canvas.width = width; canvas.height = height;
   const ctx = canvas.getContext('2d');

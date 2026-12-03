@@ -201,7 +201,7 @@ If a future version adds a helper, it should require:
 4. a visible "native control active" indicator and a global stop;
 5. the same tool-specific gating and release-on-exit semantics.
 
-AirCanvas v1.0 does not ship this helper for the web.
+AirCanvas v1.1 does not ship this helper for the web.
 
 ---
 

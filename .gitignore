@@ -17,6 +17,11 @@ data/
 *.log
 *.tmp
 *.task.tmp
+.deps/
+.tmp/
+.pip-cache/
+.edge-profile/
+npm-probe.txt
 
 # OS/editor noise
 .DS_Store

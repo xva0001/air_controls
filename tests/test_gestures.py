@@ -55,7 +55,7 @@ def test_stabilizer_tracks_hold_duration():
     for i in range(1, 10):
         first = stabilizer.update(reading, i / 30)
     assert first.stable == "open_palm"
-    assert first.held_s > 0.2
+    assert first.held_s > 0.18
 
 
 def test_hand_lost_resets_stabilizer():

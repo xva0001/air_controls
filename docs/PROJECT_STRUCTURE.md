@@ -36,20 +36,22 @@ air_controls/
 │   │   ├── overlay.py             # click-through transparent overlay + toolbar
 │   │   ├── widgets.py             # custom accessible controls
 │   │   ├── icons.py               # vector icons
+│   │   ├── gesture_icons.py       # hand-pose pictograms for help/mapping
 │   │   ├── dialogs.py             # onboarding, help, consent
 │   │   └── theme.py               # design tokens + stylesheet
 │   └── web/
 │       ├── __init__.py
 │       ├── server.py              # FastAPI, WebSocket, security, demo loop
 │       └── static/
-│           ├── index.html         # semantic shell and dialogs
-│           ├── app.js             # thin entry: init, WebSocket, bindings
+│           ├── index.html         # minimal shell + inline SVG icon sprite
+│           ├── app.js             # Vue bootstrap (mount #app)
+│           ├── vendor/            # vendored Vue 3 runtime + htm (no build)
 │           ├── src/
-│           │   ├── core/          # constants, state, DOM helpers, bridge, utils
-│           │   ├── features/      # camera+demo, config, snapshot view-model
-│           │   ├── render/        # Canvas 2D stage + hand preview
-│           │   └── ui/            # mode/tool presentation
-│           ├── styles/            # base, layout, stage, inspector, components, responsive
+│           │   ├── core/          # constants, reactive store, derived state, DOM/UI/html helpers
+│           │   ├── services/      # WebSocket, config sync, ack-paced camera, pointer/keyboard
+│           │   ├── render/        # Canvas 2D stage, guide cursor, hand preview, export
+│           │   └── ui/            # Vue components, gesture guide, pictograms, dialogs
+│           ├── styles/            # base, layout, stage, inspector, components, gesture, responsive
 │           └── favicon.svg
 ├── tests/
 │   ├── conftest.py
@@ -60,6 +62,7 @@ air_controls/
 │   ├── test_mapping.py
 │   ├── test_tracking.py
 │   ├── test_session.py
+│   ├── test_hand_selection.py
 │   ├── test_web.py
 │   └── test_desktop_smoke.py
 ├── scripts/
@@ -85,6 +88,7 @@ air_controls/
 │   └── screenshots/
 │       ├── desktop-screen.png
 │       ├── desktop-mirror.png
+│       ├── desktop-help.png
 │       ├── web-screen.png
 │       ├── web-mirror.png
 │       └── web-mobile.png
@@ -101,15 +105,15 @@ Runtime caches (`.venv/`, `.uv-cache/`, `.cache/`, browser profiles, downloaded 
 
 | Task | Change here | Do not duplicate in |
 | --- | --- | --- |
-| Add/alter a pose | `aircanvas/gestures.py` (`classify_hand`) + `config.GESTURE_POSES` | desktop/widgets or app.js |
+| Add/alter a pose | `aircanvas/gestures.py` (`classify_hand`) + `config.GESTURE_POSES` | desktop/widgets or Vue components |
 | Change a gesture role/default | `aircanvas/config.py` (`GestureSettings`) and `docs/GESTURE_MAP.md` | UI-only code |
 | Tune navigation | `aircanvas/mapping.py` (`NavigationController`) | Desktop/JS timers |
 | Add a shape | `aircanvas/shapes.py` + renderer branch in `desktop/stage.py` and `web/static/src/render/stage.js` | Recognition in JS |
 | Change tracker policy | `aircanvas/tracking.py` (`TrackerParams`) | UI code |
 | Add a drawing operation | `aircanvas/drawing.py` + one desktop/web action binding | Duplicate stroke algorithms |
 | Change state schema | `aircanvas/session.py` (`snapshot`) + both renderers | Protocol variants |
-| Add a native OS action | `aircanvas/native.py` + desktop event routing; never expose to web | app.js |
-| Add a web endpoint/message | `aircanvas/web/server.py` + `app.js` client | Desktop |
+| Add a native OS action | `aircanvas/native.py` + desktop event routing; never expose to web | Vue client |
+| Add a web endpoint/message | `aircanvas/web/server.py` + `web/static/src/services/` | Desktop |
 | Change visual tokens | `desktop/theme.py` and `web/static/styles/base.css` (keep in sync) | Hard-coded per-widget values |
 | Regenerate screenshots | `scripts/capture_desktop.py`, `scripts/capture_web.py` | Manual crops |
 | Regenerate diagram | `scripts/generate_architecture.py` | Diagram editing only |

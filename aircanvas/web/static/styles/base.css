@@ -62,4 +62,5 @@ a:hover { text-decoration: underline; }
 .skip-link:focus { top: 12px; }
 
 .app-shell { display: flex; height: 100vh; height: 100dvh; flex-direction: column; }
+.boot-message { margin: 0; padding: 24px; color: var(--text-dim); font-size: 12px; }
 

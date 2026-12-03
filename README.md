@@ -15,6 +15,10 @@ AirCanvas is a complete, local-first gesture interaction studio. It turns a webc
 | **Browser · Mirror Mode** | **Responsive browser layout** |
 | ![Web mirror mode](docs/screenshots/web-mirror.png) | ![Web mobile layout](docs/screenshots/web-mobile.png) |
 
+| **Desktop · Six-pose gesture guide (F1)** |
+| --- |
+| ![Desktop gesture guide](docs/screenshots/desktop-help.png) |
+
 ---
 
 ## 1. What is included
@@ -23,12 +27,12 @@ AirCanvas is a complete, local-first gesture interaction studio. It turns a webc
 | --- | --- |
 | Screen drawing | Built-in vector canvas **and** click-through transparent desktop overlay (desktop build), switchable at runtime |
 | Automatic circles | Conservative loop detection, least-squares circle fitting, optional correction toggle, undo-safe replacement |
-| Screen navigation | Open-palm swipe up/down/left/right + two-finger swipe previous/next page; pose stability, arm hold, cooldown and single-fire per swipe |
+| Screen navigation | Open-palm swipe up/down/left/right + three-finger swipe previous/next page; pose stability, arm hold, cooldown and single-fire per swipe |
 | Mouse control | One Euro–smoothed air pointer, pinch drag, two-finger right-click, click ripples and native OS control behind explicit consent |
 | Mirror annotation | Live camera feed with annotations kept in the video coordinate system; separate mirror drawing surface |
 | Object selection/tracking | Fingertip loop detector, hold-to-lock, CSRT tracker with appearance guard, template recovery after occlusion, confirmed out-of-view termination, pinch/UI removal |
-| Desktop UI | PySide6 native studio shell, frameless window, toolbar, inspector, onboarding, keyboard shortcuts, transparent overlay |
-| Web UI | FastAPI + WebSocket + HTML/CSS/JavaScript, browser camera capture, responsive canvas renderer, in-browser controls |
+| Desktop UI | PySide6 native studio shell, frameless window, toolbar, inspector, six-pose visual guide, gesture-input master switch, hand-lock and mouse-guide feedback, onboarding, keyboard shortcuts, transparent overlay |
+| Web UI | FastAPI + WebSocket + Vue 3 (vendored runtime + `htm`, no build step), browser camera capture, responsive canvas renderer, in-browser controls |
 | Hand model choice | Bundled MediaPipe; optional RTMPose-Hand (`rtmlib`) and custom 21-keypoint YOLO Pose (`.pt`) with readiness/error reporting |
 | Shared core | `camera`, `gestures`, `hand_models`, `mapping`, `drawing`, `shapes`, `tracking`, `session`, `config`, `native`, `demo` |
 | HCI | Object-Action mapping, direct manipulation, undo/redo, error prevention, universal usability, Gestalt grouping, onboarding and keyboard/mouse alternatives |
@@ -144,7 +148,7 @@ python -m pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```
 
-The repository contains **52 automated tests** covering recognition, mapping, camera and hand-model backend selection, navigation safety, undo/redo, tracking recovery, the shared session, the FastAPI WebSocket and a desktop render smoke test. The screenshot scripts use Playwright; an existing Chrome with `--remote-debugging-port` can be used via `--cdp` instead.
+The repository contains **66 automated tests** covering recognition, mapping, camera and hand-model backend selection, navigation safety, multi-hand locks, click re-arm, gesture-input gating, undo/redo, tracking recovery, the shared session, the FastAPI WebSocket (including frame acknowledgement) and a desktop render smoke test. The screenshot scripts use Playwright; an existing Chrome with `--remote-debugging-port` can be used via `--cdp` instead.
 
 ---
 
@@ -163,14 +167,21 @@ The repository contains **52 automated tests** covering recognition, mapping, ca
 | --- | --- | --- |
 | **Point** | Index finger extended, other fingers curled | Draw / annotate; air pointer |
 | **Pinch** | Thumb and index tips together (index extended) | Left click / drag; remove a marker |
-| **Two fingers** | Index + middle extended | Right-click hold; previous/next-page swipe |
+| **Two fingers** | Index + middle extended | Right-click hold |
+| **Three fingers** | Index + middle + ring extended | Page swipe (previous / next) |
 | **Open palm** | Four or five fingers extended | Arm navigation; rest / cancel intent |
 | **Fist** | No extended fingers | End a stroke / release intent |
 
 ### Safety behaviour
 
 - A pose must survive a majority vote (default **5 frames**) before it acts.
-- Navigation requires an **open-palm hold** (280 ms), a **minimum displacement**, a **single fire per swipe**, and a **cooldown** (1 s).
+- Navigation requires an **open-palm hold** (280 ms), a 60 ms settle, **two consecutive frames agreeing on the direction**, a **minimum displacement**, a **single fire per swipe**, and a **cooldown** (1 s).
+- **Edge reach** insets the camera area used for drawing, so canvas corners are reachable without pushing the hand to the camera border (adjustable in both interfaces).
+- With two hands in view, a **hand lock** keeps one hand until another has been confirmed for four frames; the pointer never jumps between hands.
+- **Click latch:** a click must be released for 160 ms before another can fire, and tiny tremor during a press is frozen, so a flickering pinch cannot double-click or micro-drag.
+- **Gesture input switch:** `G` or the topbar/inspector switch pauses hand input; the canvas then accepts mouse strokes, including in the Mouse/Navigate tools.
+- **Transition settle:** a newly stable pose must survive ~60 ms before it can start a stroke or click; this reduces stray marks during hand transitions (adjustable).
+- **Desktop overlay cursor:** the click-through desktop surface draws a brush ring, crosshair, coordinate label and fading trail at the fingertip.
 - Recording OS input is **off by default** and requires an explicit confirmation. Browser OS control is intentionally unavailable.
 - Clearing the canvas is undoable; every drawing action can be reversed.
 
@@ -181,12 +192,14 @@ The repository contains **52 automated tests** covering recognition, mapping, ca
 | `1` / `2` | Screen / Mirror mode |
 | `D` / `N` / `M` | Draw / Navigate / Mouse |
 | `A` / `T` | Annotate / Track |
+| `G` | Toggle gesture input on / off |
+| `H` / `?` | Show / hide the on-stage gesture guide |
 | `Ctrl+Z`, `Ctrl+Shift+Z` / `Ctrl+Y` | Undo / redo |
 | `Ctrl+S` | Export PNG (top-level artwork) |
 | `F1` | Help and gesture guide |
 | `Esc` | Close help/drawer/overlay where applicable |
 
-Mouse drawing is supported whenever the Draw (or Annotate) tool is active. This is the primary fallback if no camera is available.
+Mouse drawing is supported whenever the Draw (or Annotate) tool is active, and becomes available in Mouse/Navigate when gesture input is off, the camera is unavailable or no hand is visible. The canvas draws a custom guide cursor (crosshair, brush ring, coordinate readout and full-surface axis lines) so the pointing direction is never lost. This is the primary fallback if no camera is available.
 
 ---
 
@@ -228,14 +241,14 @@ Key boundaries:
 - **FastAPI/JS** owns browser camera capture and canvas rendering; it sends semantic commands and receives state. It never duplicates CV logic.
 - The full web protocol is documented in [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-The browser UI follows a small Vue-style, no-build structure: `core/` (state, constants, DOM bridge), `features/` (camera, config, snapshot view-model), `render/` (Canvas 2D stage and hand preview), `ui/` (mode/tool presentation), and a thin `app.js` shell. CSS is split by concern under `styles/`.
+The browser UI is a small Vue 3 application built on a vendored runtime plus `htm` templates, with no build step and no runtime `eval`, so the strict CSP remains intact. `app.js` only mounts the app; `core/` holds the reactive store and derived view state, `services/` owns the WebSocket, ack-paced camera and input controllers, `render/` owns the imperative Canvas 2D stage and hand preview, and `ui/` contains the components, gesture pictograms and visual guide. CSS is split by concern under `styles/`.
 
 A short tour of the source tree:
 
 ```
 aircanvas/
 ├── camera.py          OpenCV capture, latest-frame queue, pipeline
-├── gestures.py        MediaPipe tasks wrapper, pose rules, stabiliser
+├── gestures.py        hand landmark wrapper, pose rules, stabiliser, multi-hand lock
 ├── mapping.py         gesture→action mapping, navigation + virtual mouse
 ├── drawing.py         reversible vector stroke engine
 ├── shapes.py          loop recognition, circle fit, selection detector
@@ -245,11 +258,11 @@ aircanvas/
 ├── config.py          validated JSON-serialisable configuration
 ├── native.py          Windows cursor / click / keyboard bridge
 ├── demo.py            deterministic labelled simulated camera
-├── desktop/           PySide6 interface (stage, widgets, overlay, dialogs)
-└── web/               FastAPI service + static HTML/CSS/JS interface
-    └── static/        index.html · app.js entry · src/{core,features,render,ui} · styles/
+├── desktop/           PySide6 interface (stage, mouse guide, widgets, overlay, dialogs, hand-pose icons)
+└── web/               FastAPI service + Vue/htm static interface
+    └── static/        index.html · app.js bootstrap · vendor/vue+htm · src/{core,services,render,ui} · styles/
 aircanvas/assets/hand_landmarker.task
-tests/                 52 automated tests
+tests/                 66 automated tests
 docs/                  architecture, gesture map, comparison, testing, screenshots
 scripts/               screenshots, diagram, model download
 ```
@@ -277,14 +290,14 @@ See [PROJECT_STRUCTURE.md](docs/PROJECT_STRUCTURE.md) for a file-by-file descrip
 
 ## 6. Testing and environment evidence
 
-This build was created and verified on Windows 11. The **full 52-test suite runs with the global Python 3.15.1** (PySide6 6.12, OpenCV 5.0, MediaPipe 1.2); screenshots and earlier benchmarks used the same codebase. The coding-agent sandbox blocks camera device access, so the final camera run was executed unconfined.
+This build was created and verified on Windows 11. The **full 66-test suite runs with the global Python 3.15.1** (PySide6 6.12, OpenCV 5.0, MediaPipe 1.2); screenshots and earlier benchmarks used the same codebase. The coding-agent sandbox blocks camera device access, so the final camera run was executed unconfined.
 
 1. Global Python 3.15.1 + real webcam: **MSMF**, 1280×720, **103 frames in ~4 s (31.5 FPS)**, **17.3 ms** recognition, no `recognition_error`.
 2. The MediaPipe hand landmarker was also run on a real hand photograph (960×640): one hand detected, 21 landmarks, `open_palm`; mean **15.8 ms** per frame (p95 17.2 ms) on CPU.
 3. Both interfaces were rendered with the deterministic simulated feed, which uses the same session, drawing engine and tracker.
 4. The browser camera transport was exercised with a synthetic `MediaStream` to verify permission, capture, JPEG transport and state flow.
 
-All 52 automated tests pass with global Python 3.15.1. See [TESTING.md](docs/TESTING.md) for exact commands and the manual acceptance checklist.
+All 66 automated tests pass with global Python 3.15.1. See [TESTING.md](docs/TESTING.md) for exact commands and the manual acceptance checklist.
 
 ---
 
@@ -304,6 +317,7 @@ All 52 automated tests pass with global Python 3.15.1. See [TESTING.md](docs/TES
 - [OpenCV](https://opencv.org/) provides capture, image processing and the CSRT tracker.
 - [PySide6](https://doc.qt.io/qtforpython-6/) / Qt provides the desktop UI.
 - [FastAPI](https://fastapi.tiangolo.com/), [Uvicorn](https://www.uvicorn.org/) and Starlette provide the web service.
+- [Vue.js](https://vuejs.org/) (MIT) and [htm](https://github.com/developit/htm) (Apache-2.0) power the no-build browser UI; both are vendored under `aircanvas/web/static/vendor/`.
 - The One Euro filter follows Casiez, Roussel & Vogel (2012).
 - The CSRT tracker follows Lukežič et al. (2018).
 

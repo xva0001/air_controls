@@ -15,6 +15,10 @@ AirCanvas 是一套完整、以本機為優先（local-first）的手勢互動�
 | **瀏覽器 · 鏡像模式** | **響應式瀏覽器版面** |
 | ![網頁版鏡像模式](docs/screenshots/web-mirror.png) | ![網頁版行動裝置版面](docs/screenshots/web-mobile.png) |
 
+| **桌面版 · 六種手勢視覺指南（F1）** |
+| --- |
+| ![桌面版手勢指南](docs/screenshots/desktop-help.png) |
+
 ---
 
 ## 1. 內容一覽
@@ -23,12 +27,12 @@ AirCanvas 是一套完整、以本機為優先（local-first）的手勢互動�
 | --- | --- |
 | 螢幕繪圖 | 內建向量畫布**以及**可點擊穿透的透明桌面覆蓋層（桌面版），可於執行時切換 |
 | 自動畫圓 | 保守的迴圈偵測、最小二乘圓擬合、可選的校正開關、復原安全的取代 |
-| 螢幕導覽 | 張開手掌上/下/左/右滑動 + 兩指滑動切換上一頁/下一頁；姿勢穩定、手臂停留、冷卻時間，以及每次滑動僅觸發一次 |
+| 螢幕導覽 | 張開手掌上/下/左/右滑動 + 三指滑動切換上一頁/下一頁；姿勢穩定、手臂停留、冷卻時間，以及每次滑動僅觸發一次 |
 | 滑鼠控制 | 經 One Euro 平滑的空中指標、捏合拖曳、兩指右鍵、點擊漣漪，以及在明確同意後的原生作業系統控制 |
 | 鏡像標註 | 即時攝影機畫面，標註保留在視訊座標系統中；獨立的鏡像繪圖表面 |
 | 物件選取/追蹤 | 指尖迴圈偵測器、按住鎖定、具外觀防護的 CSRT 追蹤器、遮蔽後的範本恢復、確認離開視野後終止、捏合/介面移除 |
-| 桌面版介面 | PySide6 原生工作室外殼、無邊框視窗、工具列、檢視器（inspector）、引導流程、鍵盤快速鍵、透明覆蓋層 |
-| 網頁版介面 | FastAPI + WebSocket + HTML/CSS/JavaScript、瀏覽器攝影機擷取、響應式畫布渲染器、瀏覽器內建控制項 |
+| 桌面版介面 | PySide6 原生工作室外殼、無邊框視窗、工具列、檢視器（inspector）、六種手勢視覺指南、手勢輸入主開關、手部鎖定與滑鼠指引回饋、引導流程、鍵盤快速鍵、透明覆蓋層 |
+| 網頁版介面 | FastAPI + WebSocket + Vue 3（內嵌 runtime + `htm`，無需建置）、瀏覽器攝影機擷取、響應式畫布渲染器、瀏覽器內建控制項 |
 | 手部模型選擇 | 內建 MediaPipe；選用 RTMPose-Hand（`rtmlib`）與自訂 21 特徵點 YOLO Pose（`.pt`），並提供可用性／錯誤狀態 |
 | 共用核心 | `camera`、`gestures`、`hand_models`、`mapping`、`drawing`、`shapes`、`tracking`、`session`、`config`、`native`、`demo` |
 | 人機互動（HCI） | 物件-動作映射、直接操作、復原/重做、防錯、通用可用性、格式塔（Gestalt）分組、引導流程，以及鍵盤/滑鼠替代方案 |
@@ -144,7 +148,7 @@ python -m pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```
 
-此儲存庫包含 **52 項自動化測試**，涵蓋辨識、映射、攝影機與手部模型後端選擇、導覽安全性、復原/重做、追蹤恢復、共用 session、FastAPI WebSocket，以及一項桌面渲染冒煙測試。螢幕截圖腳本使用 Playwright；也可改以 `--cdp` 使用已開啟 `--remote-debugging-port` 的現有 Chrome。
+此儲存庫包含 **66 項自動化測試**，涵蓋辨識、映射、攝影機與手部模型後端選擇、導覽安全性、多手鎖定、點擊重新武裝、手勢輸入閘門、復原/重做、追蹤恢復、共用 session、FastAPI WebSocket（含影格確認），以及一項桌面渲染冒煙測試。螢幕截圖腳本使用 Playwright；也可改以 `--cdp` 使用已開啟 `--remote-debugging-port` 的現有 Chrome。
 
 ---
 
@@ -163,14 +167,21 @@ python -m pytest tests -q
 | --- | --- | --- |
 | **指向（Point）** | 伸出食指，其餘手指彎曲 | 繪圖/標註；空中指標 |
 | **捏合（Pinch）** | 拇指與食指指尖相觸（食指伸出） | 左鍵點擊/拖曳；移除標記 |
-| **兩指（Two fingers）** | 伸出食指 + 中指 | 按住右鍵；上一頁/下一頁滑動 |
+| **兩指（Two fingers）** | 伸出食指 + 中指 | 按住右鍵 |
+| **三指（Three fingers）** | 伸出食指 + 中指 + 無名指 | 上一頁/下一頁滑動 |
 | **張開手掌（Open palm）** | 伸出四或五根手指 | 進入導覽待命；休息/取消意圖 |
 | **握拳（Fist）** | 沒有伸出的手指 | 結束筆畫/釋放意圖 |
 
 ### 安全行為
 
 - 姿勢必須通過多數表決（預設 **5 個影格**）才會生效。
-- 導覽需要**張開手掌停留**（280 ms）、**最小位移**、**每次滑動僅觸發一次**，以及**冷卻時間**（1 秒）。
+- 畫面出現兩隻手時會鎖定其中一隻；切換前需連續確認四個影格，游標不會在兩手之間跳動。
+- 點擊需先放開 160 ms 才能再次觸發；按壓中的微小抖動會凍結，避免抖動造成雙擊或微小拖曳。
+- 按 `G` 或使用介面開關可暫停手勢輸入；畫布此時接受滑鼠繪圖。
+- **過渡確認：** 新穩定的姿勢需再維持約 60 ms 才可開始筆畫或點擊，減少手勢過渡時的多餘痕跡（可調）。
+- **桌面覆蓋層游標：** 可點擊穿透的桌面表面會在指尖顯示筆刷圈、十字線、座標標籤與淡出軌跡。
+- 導覽需要**張開手掌停留**（280 ms）、60 ms 穩定窗、**連續兩個影格方向一致**、**最小位移**、**每次滑動僅觸發一次**，以及**冷卻時間**（1 秒）。
+- **Edge reach** 會內縮繪圖使用的相機區域，因此不必把手推到鏡頭邊緣也能到達畫布邊角（兩個介面皆可調）。
 - 記錄作業系統輸入**預設為關閉**，且需要明確確認。瀏覽器端的作業系統控制刻意不提供。
 - 清除畫布可復原；每一個繪圖動作都能反向還原。
 
@@ -181,12 +192,14 @@ python -m pytest tests -q
 | `1` / `2` | 螢幕 / 鏡像模式 |
 | `D` / `N` / `M` | 繪圖 / 導覽 / 滑鼠 |
 | `A` / `T` | 標註 / 追蹤 |
+| `G` | 開關手勢輸入 |
+| `H` / `?` | 顯示/隱藏手勢指南 |
 | `Ctrl+Z`、`Ctrl+Shift+Z` / `Ctrl+Y` | 復原 / 重做 |
 | `Ctrl+S` | 匯出 PNG（頂層圖稿） |
 | `F1` | 說明與手勢指南 |
 | `Esc` | 在適用情況下關閉說明/抽屜/覆蓋層 |
 
-只要繪圖（或標註）工具處於啟用狀態，就支援以滑鼠繪圖。這是沒有攝影機時的主要備援方式。
+只要繪圖（或標註）工具處於啟用狀態，就支援以滑鼠繪圖；當手勢輸入關閉、沒有攝影機或畫面中沒有手部時，滑鼠/導覽工具也可直接畫在畫布上。畫布會顯示自訂游標（十字線、筆刷圈、座標讀數與貫穿畫布的輔助線），避免失去方向感。這是沒有攝影機時的主要備援方式。
 
 ---
 
@@ -228,14 +241,14 @@ python -m pytest tests -q
 - **FastAPI/JS** 負責瀏覽器攝影機擷取與畫布渲染；它送出語意化指令並接收狀態，絕不重複實作電腦視覺（CV）邏輯。
 - 完整的網頁協定記錄於 [ARCHITECTURE_CN.md](docs/ARCHITECTURE_CN.md)。
 
-瀏覽器 UI 採用小型 Vue 風格、無需建置的結構：`core/`（state、常數、DOM bridge）、`features/`（相機、設定、snapshot view-model）、`render/`（Canvas 2D 舞台與手部預覽）、`ui/`（模式／工具呈現），以及精簡的 `app.js` 外殼。CSS 依職責拆分於 `styles/`。
+瀏覽器 UI 是小型 Vue 3 應用：內嵌 Vue runtime 與 `htm` 模板，無需建置、不使用 runtime `eval`，因此可維持嚴格 CSP。`app.js` 只負責掛載；`core/` 是可反應狀態與衍生檢視值，`services/` 管理 WebSocket、經確認節流的相機與輸入，`render/` 是命令式 Canvas 2D 舞台，`ui/` 是元件、手勢圖示與視覺指南。CSS 依職責拆分於 `styles/`。
 
 原始碼樹簡介：
 
 ```
 aircanvas/
 ├── camera.py          OpenCV 擷取、最新影格佇列、管線
-├── gestures.py        MediaPipe tasks 封裝、姿勢規則、穩定器
+├── gestures.py        手部特徵點封裝、姿勢規則、穩定器、多手鎖定
 ├── mapping.py         手勢→動作映射、導覽 + 虛擬滑鼠
 ├── drawing.py         可逆的向量筆畫引擎
 ├── shapes.py          迴圈辨識、圓擬合、選取偵測器
@@ -245,11 +258,11 @@ aircanvas/
 ├── config.py          經驗證、可 JSON 序列化的設定
 ├── native.py          Windows 游標 / 點擊 / 鍵盤橋接
 ├── demo.py            確定性的具標籤模擬攝影機
-├── desktop/           PySide6 介面（舞台、元件、覆蓋層、對話框）
-└── web/               FastAPI 服務 + 靜態 HTML/CSS/JS 介面
+├── desktop/           PySide6 介面（舞台、滑鼠指引、元件、覆蓋層、對話框、手勢圖示）
+└── web/               FastAPI 服務 + 靜態 HTML/CSS/JS/Vue 介面
     └── static/        index.html · app.js 入口 · src/{core,features,render,ui} · styles/
 aircanvas/assets/hand_landmarker.task
-tests/                 52 項自動化測試
+tests/                 66 項自動化測試
 docs/                  架構、手勢對照表、比較、測試、螢幕截圖
 scripts/               螢幕截圖、架構圖、模型下載
 ```
@@ -277,14 +290,14 @@ scripts/               螢幕截圖、架構圖、模型下載
 
 ## 6. 測試與環境證據
 
-本專案在 Windows 11 上建立並驗證。**完整 52 項測試套件使用全局 Python 3.15.1** 執行（PySide6 6.12、OpenCV 5.0、MediaPipe 1.2）；螢幕截圖與較早的效能基準使用相同程式碼。程式代理沙箱會封鎖相機裝置存取，因此最終相機驗證是在非沙箱環境執行。
+本專案在 Windows 11 上建立並驗證。**完整 66 項測試套件使用全局 Python 3.15.1** 執行（PySide6 6.12、OpenCV 5.0、MediaPipe 1.2）；螢幕截圖與較早的效能基準使用相同程式碼。程式代理沙箱會封鎖相機裝置存取，因此最終相機驗證是在非沙箱環境執行。
 
 1. 全局 Python 3.15.1 + 實體網路攝影機：**MSMF**、1280×720、約 4 秒處理 **103 幀（31.5 FPS）**、辨識 **17.3 ms**，無 `recognition_error`。
 2. MediaPipe 手部特徵點模型也在真實手部照片（960×640）上執行：偵測到一隻手、21 個特徵點、`open_palm`；CPU 上每影格平均 **15.8 ms**（p95 17.2 ms）。
 3. 兩個介面都以確定性的模擬影像饋送渲染，其使用相同的 session、繪圖引擎與追蹤器。
 4. 瀏覽器攝影機傳輸以合成的 `MediaStream` 演練，以驗證權限、擷取、JPEG 傳輸與狀態流程。
 
-全部 52 項自動化測試皆在全局 Python 3.15.1 下通過。精確指令與手動驗收清單請參見 [TESTING_CN.md](docs/TESTING_CN.md)。
+全部 66 項自動化測試皆在全局 Python 3.15.1 下通過。精確指令與手動驗收清單請參見 [TESTING_CN.md](docs/TESTING_CN.md)。
 
 ---
 
@@ -304,6 +317,7 @@ scripts/               螢幕截圖、架構圖、模型下載
 - [OpenCV](https://opencv.org/) 提供擷取、影像處理與 CSRT 追蹤器。
 - [PySide6](https://doc.qt.io/qtforpython-6/) / Qt 提供桌面版介面。
 - [FastAPI](https://fastapi.tiangolo.com/)、[Uvicorn](https://www.uvicorn.org/) 與 Starlette 提供網頁服務。
+- [Vue.js](https://vuejs.org/)（MIT）與 [htm](https://github.com/developit/htm)（Apache-2.0）驅動無需建置的瀏覽器 UI；兩者皆內嵌於 `aircanvas/web/static/vendor/`。
 - One Euro 濾波器依循 Casiez、Roussel & Vogel（2012）。
 - CSRT 追蹤器依循 Lukežič 等人（2018）。
 

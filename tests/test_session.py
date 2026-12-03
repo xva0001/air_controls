@@ -42,6 +42,22 @@ def test_shape_correction_can_be_disabled_per_config():
     assert session.snapshot()["drawing"]["strokes"][0]["kind"] == "freehand"
 
 
+def test_draw_start_waits_for_pose_transition_settle():
+    config = AppConfig()
+    config.gesture.transition_settle_ms = 300
+    session = InteractionSession(config)
+    hand = synthetic_hand("point", center=Point(0.4, 0.5)).observation()
+    now = 0.0
+    for _ in range(8):
+        session.process_frame(None, now, observation=hand)
+        now += 1 / 30
+    assert session.snapshot()["drawing"]["current"] is None
+    for _ in range(12):
+        session.process_frame(None, now, observation=hand)
+        now += 1 / 30
+    assert session.snapshot()["drawing"]["current"] is not None
+
+
 def test_custom_draw_pose_is_observed():
     config = AppConfig()
     config.gesture.draw_pose = "peace"
@@ -132,3 +148,48 @@ def test_no_hand_state_is_safe():
     assert snapshot["hand"]["visible"] is False
     assert snapshot["pointer"]["visible"] is False
     assert snapshot["gesture"]["stable"] == "none"
+
+
+def test_gesture_input_off_ignores_hand_but_keeps_mouse_drawing():
+    config = AppConfig()
+    config.gesture_input = False
+    session = InteractionSession(config)
+    assert session.snapshot()["gesture_input"] is False
+
+    now = 0.0
+    for _ in range(30):
+        session.process_frame(None, now, observation=synthetic_hand("point", center=Point(0.4, 0.5)).observation())
+        now += 1 / 30
+    snapshot = session.snapshot()
+    assert snapshot["drawing"]["current"] is None
+    assert snapshot["pointer"]["visible"] is False
+    assert snapshot["gesture"]["stable"] == "none"
+
+    # Gesture input cannot work, so the Mouse tool also accepts a mouse stroke.
+    session.set_tool("mouse")
+    assert session.manual_begin(Point(0.2, 0.2))
+    session.manual_add(Point(0.4, 0.4))
+    # A camera/demo frame arriving mid-stroke must not finish the manual stroke.
+    session.process_frame(None, now, observation=synthetic_hand("point", center=Point(0.4, 0.5)).observation())
+    assert session.snapshot()["drawing"]["current"] is not None
+    session.manual_end()
+    assert len(session.snapshot()["drawing"]["strokes"]) == 1
+    assert session.snapshot()["pointer"]["visible"] is False
+
+
+def test_mouse_drawing_is_rejected_in_mouse_tool_when_gestures_are_available():
+    session = InteractionSession(AppConfig())
+    session.set_camera_status("live", "Browser camera live", source="browser")
+    session.set_tool("mouse")
+    session.process_frame(None, 0.0, observation=synthetic_hand("point", center=Point(0.5, 0.5)).observation())
+    assert session.manual_begin(Point(0.2, 0.2)) is False
+
+
+def test_mouse_fallback_works_when_camera_is_live_but_no_hand_is_visible():
+    session = InteractionSession(AppConfig())
+    session.set_camera_status("live", "Browser camera live", source="browser")
+    session.set_tool("mouse")
+    assert session.manual_begin(Point(0.2, 0.2)) is True
+    session.manual_add(Point(0.3, 0.3))
+    session.manual_end()
+    assert len(session.snapshot()["drawing"]["strokes"]) == 1

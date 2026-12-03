@@ -12,7 +12,7 @@ AirCanvas 有一條凌駕於便利性之上的規則：**辨識、對應、繪�
 
 - `aircanvas/desktop/main_window.py` 匯入 `InteractionSession`，並呼叫 `process_frame`、`snapshot`、`undo`、`redo` 與 `manual_begin/add/end`。
 - `aircanvas/web/server.py` 為每個 WebSocket 建立一個 `InteractionSession`，並呼叫完全相同的方法。
-- 沒有任何 JavaScript 檔案包含手勢分類器、筆畫引擎、形狀擬合器或追蹤器。`app.js` 只負責渲染 Python 回傳的狀態，並擷取攝影機影格。
+- 沒有任何 JavaScript 檔案包含手勢分類器、筆畫引擎、形狀擬合器或追蹤器。Vue 用戶端只渲染 Python 回傳的狀態，並以確認節流擷取攝影機影格；`app.js` 只負責掛載應用程式。
 
 因此兩個介面共用相同的手勢門檻、手勢穩定器、圓形擬合、導覽狀態機、CSRT 設定、遮蔽策略與設定結構定義（config schema）。
 
@@ -64,7 +64,7 @@ AirCanvas 有一條凌駕於便利性之上的規則：**辨識、對應、繪�
 | `desktop/app.py` | 命令列參數解析、高 DPI 策略、主題、session／視窗啟動 |
 | `desktop/main_window.py` | 原生工作室外殼、工具列、檢視面板、設定、攝影機／示範生命週期、鍵盤快速鍵、原生事件路由、匯出 |
 | `desktop/stage.py` | 中央 QPainter 渲染器，負責畫布／視訊、筆畫、手部骨架、標記、選取、游標、導覽 HUD、子母畫面（PiP）、作品匯出 |
-| `desktop/overlay.py` | 全螢幕且可點擊穿透的透明畫布，加上獨立的互動式浮動工具列 |
+| `desktop/overlay.py` | 全螢幕且可點擊穿透的透明畫布，含筆刷圈/座標游標與筆畫軌跡，加上獨立的互動式浮動工具列 |
 | `desktop/widgets.py` | 無障礙的自訂元件：分段控制項、圖示按鈕、開關、滑桿、手勢徽章、手部預覽、提示訊息（toast） |
 | `desktop/icons.py` | QPainter 向量圖示，不依賴外部圖示資源 |
 | `desktop/dialogs.py` | 新手導引、說明與作業系統控制安全性確認 |
@@ -77,13 +77,14 @@ AirCanvas 有一條凌駕於便利性之上的規則：**辨識、對應、繪�
 | 檔案 | 職責 |
 | --- | --- |
 | `web/server.py` | FastAPI 應用程式、HTTP 端點、WebSocket session、來源（origin）／CSP 防護、影格解碼、示範排程、每個用戶端各自的 `InteractionSession` |
-| `web/static/index.html` | 語義化外殼、無障礙控制項、內嵌 SVG 圖示精靈圖（sprite）、歡迎／說明／安全性對話框 |
-| `web/static/app.js` | 精簡入口：初始化、WebSocket 連線、事件綁定、鍵盤快速鍵與清理 |
-| `web/static/src/core/` | 常數、state、DOM／UI 原語、傳輸 bridge、純輔助函式 |
-| `web/static/src/render/` | Canvas 2D 舞台、手部預覽與 PNG 匯出；不含辨識邏輯 |
-| `web/static/src/features/` | 相機／示範擷取、設定同步、snapshot view-model |
-| `web/static/src/ui/` | 模式／工具呈現與工具列狀態 |
-| `web/static/styles/` | 拆分後的設計系統：base、layout、stage、inspector、components、responsive |
+| `web/static/index.html` | 精簡語義外殼、內嵌 SVG 圖示精靈圖（sprite）、隱藏相機／匯出畫布 |
+| `web/static/app.js` | Vue 啟動：建立並掛載 `#app` |
+| `web/static/vendor/` | 內嵌 Vue 3 runtime（MIT）與 `htm` 模板（MIT）；無需建置、不使用 runtime `eval`，維持嚴格 CSP |
+| `web/static/src/core/` | 常數、Vue 可反應 store、DOM／UI 輔助、衍生檢視函式、純工具 |
+| `web/static/src/services/` | WebSocket／生命週期、設定批次、確認節流相機、指標／鍵盤輸入 |
+| `web/static/src/render/` | Canvas 2D 舞台、引導游標、手部預覽與 PNG 匯出；不含辨識邏輯 |
+| `web/static/src/ui/` | Vue 元件：頂欄、工具面板、舞台、檢視面板、對話框、手勢指南與圖示 |
+| `web/static/styles/` | 拆分後的設計系統：base、layout、stage、inspector、components、gesture、responsive |
 
 瀏覽器負責攝影機擷取，因為 `getUserMedia` 屬於用戶端。當鏡像設定啟用時，它會在擷取畫布中對影格進行鏡像，使送往 Python 的 JPEG 座標與使用者所見一致。後端只回傳語義狀態；標註後的繪圖會由該狀態在瀏覽器中重新渲染，讓筆畫保持向量級的銳利。
 
@@ -160,6 +161,8 @@ Browser receives {type:"state", state:{...}}
   "tool": "draw",
   "mirror_tool": "track",
   "active_tool": "track",
+  "gesture_input": true,
+  "hand_selection": { "count": 2, "locked": true, "switching": false, "handedness": "Right", "label": "2 hands · locked Right" },
   "config": { "...": "validated AppConfig" },
   "hand": { "visible": true, "landmarks": [[0.51, 0.42]], "handedness": "Right" },
   "gesture": { "raw": "open_palm", "stable": "open_palm", "held_s": 1.2 },
@@ -266,7 +269,7 @@ Stroke(id, points[], color, width, kind, closed, corrected)
 | 類型 | 承載資料 | 用途 |
 | --- | --- | --- |
 | `hello` | `config` | 套用初始的模式／工具／手勢設定 |
-| `frame` | `image`（JPEG data URL）、`ts` | 瀏覽器攝影機影格，約 12 fps |
+| `frame` | `image`（JPEG data URL）、`id` | 瀏覽器攝影機影格，以確認節流（目標約 12 fps） |
 | `config` | `patch`（部分的 `AppConfig`） | 手勢對應、調校、鏡像、特徵點、左手配置 |
 | `mode` | `value: screen\|mirror` | 透過共用的生命週期切換模式 |
 | `tool` | `value: draw\|navigate\|mouse\|annotate\|track` | 切換使用中的工具 |
@@ -283,7 +286,7 @@ Stroke(id, points[], color, width, kind, closed, corrected)
 | --- | --- | --- |
 | `ready` | version、config、features、limits | 能力交握（capability handshake） |
 | `configured` | config、features | 設定已套用 |
-| `state` | `seq`、`state`、可選的 `frame`、features | 權威狀態；示範影格為 JPEG data URL |
+| `state` | `seq`、`state`、可選的 `frame`、可選的 `frame_id`、features | 權威狀態；示範影格為 JPEG data URL；`frame_id` 確認瀏覽器影格 |
 | `error` | message | 可復原的協定／影格錯誤 |
 | `pong` | `t` | 存活偵測（liveness） |
 

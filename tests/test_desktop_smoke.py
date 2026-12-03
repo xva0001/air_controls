@@ -35,5 +35,20 @@ def test_desktop_window_builds_and_renders_demo():
     screen = window.prime_demo("screen", 5.2)
     assert screen["mode"] == "screen"
     assert screen["drawing"]["strokes"]
+    assert window.gesture_input_row is not None
+    assert window.hand_selection_label.text()
+    # Mouse fallback follows the same rule as the shared session: no hand means
+    # the Mouse/Navigate tool may accept a manual stroke even with camera live.
+    stage = window.stage
+    stage._snapshot = {
+        "mode": "screen",
+        "tool": "mouse",
+        "gesture_input": True,
+        "camera": {"status": "live"},
+        "hand": {"visible": True},
+    }
+    assert stage._manual_drawing_allowed() is False
+    stage._snapshot["hand"]["visible"] = False
+    assert stage._manual_drawing_allowed() is True
     window.close()
     app.processEvents()

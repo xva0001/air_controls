@@ -58,6 +58,8 @@ class StageWidget(QWidget):
         self._ripples: list[tuple[float, float, float, str]] = []
         self._manual_down = False
         self._hover = False
+        self._hover_pos: QPointF | None = None
+        self._last_mouse_move = 0.0
         self._last_frame_at = 0.0
         self._pulse = 0.0
         self._timer = QTimer(self)
@@ -226,6 +228,7 @@ class StageWidget(QWidget):
         self._paint_stage_chip(painter, paper.left() + 16, paper.top() + 14, "LIVE CANVAS", ACCENT)
         self._paint_paper_hint(painter, paper)
         self._paint_cursor(painter, paper)
+        self._paint_mouse_guide(painter, paper)
         self._paint_nav_hud(painter, paper)
         if self._snapshot.get("config", {}).get("show_camera_pip", True):
             self._paint_pip(painter)
@@ -269,6 +272,7 @@ class StageWidget(QWidget):
         if self._snapshot.get("config", {}).get("show_landmarks", True):
             self._paint_hand(painter, video, compact=False)
         self._paint_cursor(painter, video)
+        self._paint_mouse_guide(painter, video)
         painter.setClipping(False)
         # Edge ring.
         painter.setPen(QPen(qcolor("#3B342C"), 1))
@@ -420,6 +424,10 @@ class StageWidget(QWidget):
         pointer = self._snapshot.get("pointer", {})
         if not pointer.get("visible"):
             return
+        # The mouse guide wins while the mouse is actively moving, matching the
+        # web client so two pointers are never shown at once.
+        if self._hover_pos is not None and time.monotonic() - self._last_mouse_move < 2.2:
+            return
         p = self._map_point(Point(float(pointer.get("x", 0.5)), float(pointer.get("y", 0.5))), rect)
         kind = str(pointer.get("kind", "crosshair"))
         pressed = bool(pointer.get("pressed", False))
@@ -481,6 +489,59 @@ class StageWidget(QWidget):
         label = pointer.get("label")
         if label and self._hover:
             self._paint_pointer_label(painter, p, str(label))
+        painter.restore()
+
+    def _paint_mouse_guide(self, painter: QPainter, rect: QRectF) -> None:
+        """Brush ring, coordinate readout and full-surface guides for the mouse."""
+        if self._hover_pos is None or not self._hover:
+            return
+        pointer_visible = bool(self._snapshot.get("pointer", {}).get("visible"))
+        if pointer_visible and time.monotonic() - self._last_mouse_move > 2.2:
+            return
+        point = self._hover_pos
+        if not rect.contains(point):
+            return
+        nx = max(0.0, min(1.0, (point.x() - rect.left()) / max(1.0, rect.width())))
+        ny = max(0.0, min(1.0, (point.y() - rect.top()) / max(1.0, rect.height())))
+        config = self._snapshot.get("config", {})
+        brush_width = float(config.get("brush_width", 5.0) or 5.0)
+        diameter = max(4.0, min(90.0, brush_width * min(rect.width(), rect.height()) / 870.0 * 1.25))
+        active = self._manual_down
+        painter.save()
+        painter.setClipPath(self._rounded_path(rect, 12))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(qcolor(ACCENT, 110 if active else 55), 1.0, Qt.PenStyle.DashLine))
+        painter.drawLine(QPointF(point.x(), rect.top() + 2), QPointF(point.x(), rect.bottom() - 2))
+        painter.drawLine(QPointF(rect.left() + 2, point.y()), QPointF(rect.right() - 2, point.y()))
+        painter.setPen(QPen(qcolor("#140E0B", 120), 3.2))
+        painter.drawEllipse(point, diameter / 2 + 1.6, diameter / 2 + 1.6)
+        painter.setPen(QPen(qcolor(ACCENT if active else TEXT), 1.4))
+        painter.drawEllipse(point, diameter / 2, diameter / 2)
+        painter.setPen(QPen(qcolor(TEXT if not active else ACCENT), 1.4))
+        for x1, y1, x2, y2 in ((-11, 0, -5, 0), (5, 0, 11, 0), (0, -11, 0, -5), (0, 5, 0, 11)):
+            painter.drawLine(
+                QPointF(point.x() + x1, point.y() + y1),
+                QPointF(point.x() + x2, point.y() + y2),
+            )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(qcolor(ACCENT if active else TEXT))
+        painter.drawEllipse(point, 2.4, 2.4)
+        label = "DRAWING" if active else f"{int(nx * 100)} · {int(ny * 100)}"
+        font = QFont(self.font())
+        font.setPixelSize(10)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        width = painter.fontMetrics().horizontalAdvance(label) + 16
+        box = QRectF(point.x() + 16, point.y() + 16, width, 20)
+        if box.right() > rect.right() - 6:
+            box.moveLeft(point.x() - width - 16)
+        if box.bottom() > rect.bottom() - 6:
+            box.moveTop(point.y() - 36)
+        painter.setPen(QPen(qcolor(ACCENT if active else "#4A4036"), 1))
+        painter.setBrush(qcolor("#1D1915", 228))
+        painter.drawRoundedRect(box, 6, 6)
+        painter.setPen(qcolor(ACCENT if active else TEXT))
+        painter.drawText(box.adjusted(7, 0, -7, 0), Qt.AlignmentFlag.AlignVCenter, label)
         painter.restore()
 
     def _paint_pointer_label(self, painter: QPainter, point: QPointF, text: str) -> None:
@@ -868,6 +929,9 @@ class StageWidget(QWidget):
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         self._hover = True
+        self._hover_pos = event.position()
+        self._last_mouse_move = time.monotonic()
+        self.update()
         if self._manual_down:
             point = self._point_from_widget(event.position().toPoint())
             if point is not None:
@@ -887,14 +951,27 @@ class StageWidget(QWidget):
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         self._hover = False
+        self._hover_pos = None
         self.update()
         super().leaveEvent(event)
 
     def _manual_drawing_allowed(self) -> bool:
         mode = self._mode()
-        if mode == "screen":
-            return self._snapshot.get("tool") == "draw"
-        return self._snapshot.get("mirror_tool") == "annotate"
+        if mode == "screen" and self._snapshot.get("tool") == "draw":
+            return True
+        if mode == "mirror" and self._snapshot.get("mirror_tool") == "annotate":
+            return True
+        if mode == "mirror" and self._snapshot.get("mirror_tool") == "track":
+            return False
+        camera = self._snapshot.get("camera", {})
+        hand_visible = bool(self._snapshot.get("hand", {}).get("visible"))
+        gesture_input = bool(self._snapshot.get("gesture_input", True))
+        gestures_available = (
+            gesture_input
+            and camera.get("status") in ("live", "demo")
+            and hand_visible
+        )
+        return not gestures_available
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._timer.stop()
