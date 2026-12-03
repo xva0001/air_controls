@@ -68,3 +68,22 @@ def test_relabelled_single_hand_keeps_tracking():
     # the confirmation window, then tracking resumes.
     assert selector.select([relabelled], 0.10, "auto") is None
     assert selector.select([relabelled], 0.20, "auto") is relabelled
+
+
+def test_sticky_hand_does_not_switch_during_a_selection():
+    left = hand("point", Point(0.30, 0.50), "Left", 0.90)
+    right = hand("point", Point(0.72, 0.50), "Right", 0.90)
+    selector = HandSelector()
+    selector.select([left, right], 0.0, "auto")
+    selector.set_sticky(True)
+    # The left hand disappears; the right hand must not take over mid-loop.
+    assert selector.select([right], 0.10, "auto") is None
+    assert selector.info.label == "Active hand lost"
+
+
+def test_preferred_pointing_hand_wins_initial_acquisition():
+    holding = hand("open_palm", Point(0.50, 0.50), "Left", 0.99)
+    circling = hand("point", Point(0.68, 0.50), "Right", 0.70)
+    selector = HandSelector()
+    chosen = selector.select([holding, circling], 0.0, "auto", preferred_pose="point")
+    assert chosen is circling

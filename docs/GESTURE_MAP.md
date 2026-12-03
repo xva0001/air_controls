@@ -96,6 +96,8 @@ The mouse controller now latches a click:
 
 Manual marker removal is also available in the **Tracked objects** list. Removing the last marker is not destructive to the drawing.
 
+When a loop closes, the active hand is **pinned**: the other hand (for example one holding the object) cannot take over mid-selection. The tracker then waits briefly for the looping hand to leave the selected box before initialising CSRT, so the hand is not baked into the object's appearance template. The loop label changes to **Move your hand away to start tracking**; after clearing (or a 1 s timeout) the marker starts. A scale/center drift guard rejects a box that suddenly jumps or grows into the hand/background.
+
 ---
 
 ## 3. Deliberate movement and error prevention

@@ -30,7 +30,7 @@ AirCanvas 是一套完整、以本機為優先（local-first）的手勢互動�
 | 螢幕導覽 | 張開手掌上/下/左/右滑動 + 三指滑動切換上一頁/下一頁；姿勢穩定、手臂停留、冷卻時間，以及每次滑動僅觸發一次 |
 | 滑鼠控制 | 經 One Euro 平滑的空中指標、捏合拖曳、兩指右鍵、點擊漣漪，以及在明確同意後的原生作業系統控制 |
 | 鏡像標註 | 即時攝影機畫面，標註保留在視訊座標系統中；獨立的鏡像繪圖表面 |
-| 物件選取/追蹤 | 指尖迴圈偵測器、按住鎖定、具外觀防護的 CSRT 追蹤器、遮蔽後的範本恢復、確認離開視野後終止、捏合/介面移除 |
+| 物件選取/追蹤 | 指尖迴圈偵測器、選取期間手部鎖定、手部離開後才初始化 CSRT、外觀/尺度/中心漂移防護、遮蔽後的範本恢復、確認離開視野後終止、捏合/介面移除 |
 | 桌面版介面 | PySide6 原生工作室外殼、無邊框視窗、工具列、檢視器（inspector）、六種手勢視覺指南、手勢輸入主開關、手部鎖定與滑鼠指引回饋、引導流程、鍵盤快速鍵、透明覆蓋層 |
 | 網頁版介面 | FastAPI + WebSocket + Vue 3（內嵌 runtime + `htm`，無需建置）、瀏覽器攝影機擷取、響應式畫布渲染器、瀏覽器內建控制項 |
 | 手部模型選擇 | 內建 MediaPipe；選用 RTMPose-Hand（`rtmlib`）與自訂 21 特徵點 YOLO Pose（`.pt`），並提供可用性／錯誤狀態 |
@@ -148,7 +148,7 @@ python -m pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```
 
-此儲存庫包含 **66 項自動化測試**，涵蓋辨識、映射、攝影機與手部模型後端選擇、導覽安全性、多手鎖定、點擊重新武裝、手勢輸入閘門、復原/重做、追蹤恢復、共用 session、FastAPI WebSocket（含影格確認），以及一項桌面渲染冒煙測試。螢幕截圖腳本使用 Playwright；也可改以 `--cdp` 使用已開啟 `--remote-debugging-port` 的現有 Chrome。
+此儲存庫包含 **68 項自動化測試**，涵蓋辨識、映射、攝影機與手部模型後端選擇、導覽安全性、多手鎖定、點擊重新武裝、手勢輸入閘門、復原/重做、追蹤恢復、共用 session、FastAPI WebSocket（含影格確認），以及一項桌面渲染冒煙測試。螢幕截圖腳本使用 Playwright；也可改以 `--cdp` 使用已開啟 `--remote-debugging-port` 的現有 Chrome。
 
 ---
 
@@ -262,7 +262,7 @@ aircanvas/
 └── web/               FastAPI 服務 + 靜態 HTML/CSS/JS/Vue 介面
     └── static/        index.html · app.js 入口 · src/{core,features,render,ui} · styles/
 aircanvas/assets/hand_landmarker.task
-tests/                 66 項自動化測試
+tests/                 68 項自動化測試
 docs/                  架構、手勢對照表、比較、測試、螢幕截圖
 scripts/               螢幕截圖、架構圖、模型下載
 ```
@@ -290,14 +290,14 @@ scripts/               螢幕截圖、架構圖、模型下載
 
 ## 6. 測試與環境證據
 
-本專案在 Windows 11 上建立並驗證。**完整 66 項測試套件使用全局 Python 3.15.1** 執行（PySide6 6.12、OpenCV 5.0、MediaPipe 1.2）；螢幕截圖與較早的效能基準使用相同程式碼。程式代理沙箱會封鎖相機裝置存取，因此最終相機驗證是在非沙箱環境執行。
+本專案在 Windows 11 上建立並驗證。**完整 68 項測試套件使用全局 Python 3.15.1** 執行（PySide6 6.12、OpenCV 5.0、MediaPipe 1.2）；螢幕截圖與較早的效能基準使用相同程式碼。程式代理沙箱會封鎖相機裝置存取，因此最終相機驗證是在非沙箱環境執行。
 
 1. 全局 Python 3.15.1 + 實體網路攝影機：**MSMF**、1280×720、約 4 秒處理 **103 幀（31.5 FPS）**、辨識 **17.3 ms**，無 `recognition_error`。
 2. MediaPipe 手部特徵點模型也在真實手部照片（960×640）上執行：偵測到一隻手、21 個特徵點、`open_palm`；CPU 上每影格平均 **15.8 ms**（p95 17.2 ms）。
 3. 兩個介面都以確定性的模擬影像饋送渲染，其使用相同的 session、繪圖引擎與追蹤器。
 4. 瀏覽器攝影機傳輸以合成的 `MediaStream` 演練，以驗證權限、擷取、JPEG 傳輸與狀態流程。
 
-全部 66 項自動化測試皆在全局 Python 3.15.1 下通過。精確指令與手動驗收清單請參見 [TESTING_CN.md](docs/TESTING_CN.md)。
+全部 68 項自動化測試皆在全局 Python 3.15.1 下通過。精確指令與手動驗收清單請參見 [TESTING_CN.md](docs/TESTING_CN.md)。
 
 ---
 

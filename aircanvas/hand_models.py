@@ -118,6 +118,9 @@ class HandLandmarkBackend:
     # Populated by providers so the session can describe a multi-hand choice.
     selection: dict[str, Any] = {}
 
+    def set_sticky(self, sticky: bool) -> None:
+        """Pin the active hand while a selection is being drawn, if supported."""
+
     def status(self) -> BackendStatus:
         return BackendStatus(self.key, self.label, available=False, reason="Not implemented")
 
@@ -129,6 +132,7 @@ class HandLandmarkBackend:
         frame_bgr: np.ndarray,
         now: float | None = None,
         dominant_hand: str = "auto",
+        preferred_pose: str = "",
     ) -> HandObservation | None:
         raise NotImplementedError
 
@@ -184,10 +188,14 @@ class MediaPipeBackend(HandLandmarkBackend):
             self._tracker = HandTracker(self.model_path)
         self._tracker.initialize()
 
-    def detect(self, frame_bgr, now=None, dominant_hand="auto"):
+    def detect(self, frame_bgr, now=None, dominant_hand="auto", preferred_pose=""):
         if self._tracker is None:
             self.initialize()
-        return self._tracker.detect(frame_bgr, now, dominant_hand)
+        return self._tracker.detect(frame_bgr, now, dominant_hand, preferred_pose)
+
+    def set_sticky(self, sticky: bool) -> None:
+        if self._tracker is not None:
+            self._tracker.set_sticky(sticky)
 
     def close(self) -> None:
         if self._tracker is not None:
@@ -273,7 +281,7 @@ class RTMPoseHandBackend(HandLandmarkBackend):
             kwargs["det"] = self.detector_path
         self._hand = Hand(**kwargs)
 
-    def detect(self, frame_bgr, now=None, dominant_hand="auto"):
+    def detect(self, frame_bgr, now=None, dominant_hand="auto", preferred_pose=""):
         if self._hand is None:
             self.initialize()
         try:
@@ -282,16 +290,19 @@ class RTMPoseHandBackend(HandLandmarkBackend):
             raise RuntimeError(f"RTMPose-Hand inference failed: {exc}") from exc
         now_value = time.time() if now is None else float(now)
         if keypoints is None or len(keypoints) == 0:
-            self._selector.select([], now_value, dominant_hand)
+            self._selector.select([], now_value, dominant_hand, preferred_pose)
             self.selection = self._selector.info.to_dict()
             return None
         height, width = frame_bgr.shape[:2]
         observations = _normalise_keypoints(np.asarray(keypoints), np.asarray(scores), width, height)
         for observation in observations:
             observation.timestamp = now_value
-        chosen = self._selector.select(observations, now_value, dominant_hand)
+        chosen = self._selector.select(observations, now_value, dominant_hand, preferred_pose)
         self.selection = self._selector.info.to_dict()
         return chosen
+
+    def set_sticky(self, sticky: bool) -> None:
+        self._selector.set_sticky(sticky)
 
     def close(self) -> None:
         self._hand = None
@@ -370,7 +381,7 @@ class YOLOPoseBackend(HandLandmarkBackend):
                 "Stock YOLOv8/v11-pose models have 17 COCO body keypoints; train a hand-keypoints model."
             )
 
-    def detect(self, frame_bgr, now=None, dominant_hand="auto"):
+    def detect(self, frame_bgr, now=None, dominant_hand="auto", preferred_pose=""):
         if self._model is None:
             self.initialize()
         kwargs: dict[str, Any] = {"source": frame_bgr, "verbose": False, "conf": 0.25}
@@ -397,9 +408,12 @@ class YOLOPoseBackend(HandLandmarkBackend):
         now_value = time.time() if now is None else float(now)
         for observation in observations:
             observation.timestamp = now_value
-        chosen = self._selector.select(observations, now_value, dominant_hand)
+        chosen = self._selector.select(observations, now_value, dominant_hand, preferred_pose)
         self.selection = self._selector.info.to_dict()
         return chosen
+
+    def set_sticky(self, sticky: bool) -> None:
+        self._selector.set_sticky(sticky)
 
     def close(self) -> None:
         self._model = None

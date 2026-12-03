@@ -14,6 +14,7 @@ Tracking strategy
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from dataclasses import dataclass
@@ -38,6 +39,11 @@ class TrackerParams:
     out_of_view_frames: int = 10
     template_match_threshold: float = 0.52
     velocity_smoothing: float = 0.6
+    # A box that suddenly grows/shrinks or teleports is usually CSRT drifting
+    # onto a hand or the background; reject it instead of refreshing the model.
+    max_scale_ratio: float = 1.70
+    min_scale_ratio: float = 0.62
+    max_center_step: float = 0.70
 
 
 class SingleObjectTracker:
@@ -240,6 +246,7 @@ class SingleObjectTracker:
                     return
 
             ok, raw_box = (False, None)
+            previous = self.bbox
             if self._tracker is not None:
                 try:
                     ok, raw_box = self._tracker.update(frame)
@@ -255,12 +262,25 @@ class SingleObjectTracker:
                 else:
                     appearance = self._appearance_similarity(frame, candidate)
                     jump_iou = self._iou(candidate, predicted)
+                    scale_ratio = math.sqrt(candidate.area / max(previous.area, 1e-9))
+                    center_step = math.hypot(
+                        candidate.center.x - previous.center.x,
+                        candidate.center.y - previous.center.y,
+                    )
                     if jump_iou < 0.05 and self._iou(candidate, self.bbox) < 0.05:
                         # An implausible teleport is treated as a failed frame.
                         candidate = None
                     elif appearance < 0.43:
                         # CSRT can happily follow a uniform occluder.  The
                         # appearance check catches that case so recovery runs.
+                        candidate = None
+                    elif self.age_frames > 2 and not (
+                        self.params.min_scale_ratio <= scale_ratio <= self.params.max_scale_ratio
+                    ):
+                        candidate = None
+                    elif self.age_frames > 2 and center_step > max(
+                        0.06, previous.diagonal * self.params.max_center_step
+                    ):
                         candidate = None
                     else:
                         confidence = 0.70 * appearance + 0.30 * max(0.0, min(1.0, jump_iou + 0.15))
@@ -304,7 +324,6 @@ class SingleObjectTracker:
                         self.bbox = predicted.clipped()
                     return
 
-            previous = self.bbox
             dx = candidate.center.x - previous.center.x
             dy = candidate.center.y - previous.center.y
             alpha = self.params.velocity_smoothing
@@ -320,8 +339,10 @@ class SingleObjectTracker:
             self.status = "tracking"
             self.last_seen = now
             # Update the reference appearance gradually to tolerate lighting
-            # changes, but never while the tracker is uncertain.
-            if self.age_frames % 18 == 0:
+            # changes, but only on confident, non-drifting frames.  Updating on
+            # every 18th frame regardless of confidence lets a slowly drifting
+            # CSRT box rewrite its own template until it walks off the object.
+            if self.confidence >= 0.75 and self.age_frames % 24 == 0:
                 self._refresh_appearance(frame)
 
     def marker_state(self) -> dict[str, Any]:

@@ -190,6 +190,15 @@ class HandSelector:
         self._candidate: HandObservation | None = None
         self._candidate_count = 0
         self._candidate_center: tuple[float, float] | None = None
+        self._sticky = False
+
+    def set_sticky(self, sticky: bool) -> None:
+        """Pin the current hand: never switch to another hand until released."""
+        self._sticky = bool(sticky)
+
+    @property
+    def sticky(self) -> bool:
+        return self._sticky
 
     @staticmethod
     def _center(hand: HandObservation) -> tuple[float, float]:
@@ -250,11 +259,28 @@ class HandSelector:
             return same[0]
         return next((hand for hand in same if self._near(hand, self._last_center)), None)
 
+    @staticmethod
+    def _preferred(hand: HandObservation, preferred_pose: str) -> bool:
+        if not preferred_pose:
+            return False
+        try:
+            return classify_hand(hand).raw == preferred_pose
+        except Exception:
+            return False
+
+    def _rank_with_preference(
+        self,
+        hand: HandObservation,
+        preferred_pose: str,
+    ) -> tuple[bool, float]:
+        return self._preferred(hand, preferred_pose), self._rank(hand)
+
     def select(
         self,
         candidates: list[HandObservation],
         now: float,
         dominant_hand: str = "auto",
+        preferred_pose: str = "",
     ) -> HandObservation | None:
         count = len(candidates)
         preferred = (dominant_hand or "auto").lower()
@@ -289,8 +315,20 @@ class HandSelector:
                     label=self._label(count, match.handedness, False),
                 )
                 return match
+            if self._sticky:
+                # A loop selection is in progress.  Do not hand the pointer to
+                # the other hand; report the active hand as missing so the
+                # selection is cancelled cleanly instead of jumping.
+                self.info = HandSelectionInfo(
+                    count=count,
+                    locked=False,
+                    switching=False,
+                    handedness="",
+                    label="Active hand lost",
+                )
+                return None
 
-        best = max(pool, key=self._rank)
+        best = max(pool, key=lambda hand: self._rank_with_preference(hand, preferred_pose))
         if self._locked is None and self._candidate is None:
             # First acquisition is immediate; only mid-session changes wait.
             self._remember(best, now)
@@ -471,6 +509,7 @@ class HandTracker:
         frame_bgr: np.ndarray,
         now: float | None = None,
         dominant_hand: str = "auto",
+        preferred_pose: str = "",
     ) -> HandObservation | None:
         """Detect the most relevant hand in a BGR frame.
 
@@ -496,7 +535,7 @@ class HandTracker:
 
         now_value = time.time() if now is None else float(now)
         if not result.hand_landmarks:
-            self._selector.select([], now_value, dominant_hand)
+            self._selector.select([], now_value, dominant_hand, preferred_pose)
             self.selection = self._selector.info.to_dict()
             return None
         candidates: list[HandObservation] = []
@@ -518,9 +557,12 @@ class HandTracker:
                 tracking_id=int(index),
             )
             candidates.append(observation)
-        chosen = self._selector.select(candidates, now_value, dominant_hand)
+        chosen = self._selector.select(candidates, now_value, dominant_hand, preferred_pose)
         self.selection = self._selector.info.to_dict()
         return chosen
+
+    def set_sticky(self, sticky: bool) -> None:
+        self._selector.set_sticky(sticky)
 
     def close(self) -> None:
         with self._lock:

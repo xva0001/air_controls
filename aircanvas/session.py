@@ -113,6 +113,7 @@ class InteractionSession:
         self._manual_drawing = False
         self._selection_cooldown_until = 0.0
         self._selection_requires_release = False
+        self._pending_track: dict[str, Any] | None = None
         self._last_pinch = False
         self._last_track_remove_at = -999.0
         self._hand_selection: dict[str, Any] = {
@@ -123,6 +124,7 @@ class InteractionSession:
             "label": "No hands",
         }
         self._last_filtered_pointer: Point | None = None
+        self._hand_sticky = False
         self._previous_statuses: dict[int, str] = {}
         self._stats = SessionStats()
         self._last_process_s: float | None = None
@@ -276,6 +278,7 @@ class InteractionSession:
             return self.config
 
     def _reset_hand_backend(self) -> None:
+        self._set_hand_sticky(False)
         if self._hand_tracker is not None:
             try:
                 self._hand_tracker.close()
@@ -410,6 +413,8 @@ class InteractionSession:
         self.selection_detector.reset()
         self.selection_detector.hold_seconds = self.config.gesture.selection_hold_ms / 1000.0
         self._selection = SelectionTelemetry()
+        self._pending_track = None
+        self._set_hand_sticky(False)
 
     # ------------------------------------------------------------------ process
     def process_frame(
@@ -490,6 +495,7 @@ class InteractionSession:
                 if not manual and self.mode == Mode.MIRROR.value and self.selection_detector.points:
                     self._selection = SelectionTelemetry(hint="Hand lost - loop cancelled")
                     self.selection_detector.reset()
+                    self._set_hand_sticky(False)
             else:
                 raw = classify_hand(hand, self.config.gesture)
                 self._gesture = self.gesture_stabilizer.update(raw, now)
@@ -511,6 +517,7 @@ class InteractionSession:
 
             # Tracking runs on every mirror-mode frame, even with no hand.
             if self.mode == Mode.MIRROR.value and frame_bgr is not None and getattr(frame_bgr, "size", 0):
+                self._maybe_arm_pending_track(frame_bgr, hand, now)
                 markers = self.tracker.update(frame_bgr, now)
                 self._watch_tracking_transitions(markers)
             self._pointer_hand_visibility(hand)
@@ -545,7 +552,19 @@ class InteractionSession:
             self._hand_tracker.initialize()
             self._recognition_error = ""
             self._backend_fail_key = None
-            observation = self._hand_tracker.detect(frame_bgr, now, self.config.gesture.dominant_hand)
+            try:
+                observation = self._hand_tracker.detect(
+                    frame_bgr,
+                    now,
+                    self.config.gesture.dominant_hand,
+                    preferred_pose=self._preferred_pose(),
+                )
+            except TypeError:
+                # Backwards compatibility for injected third-party backends
+                # that predate the preferred-pose hint.
+                observation = self._hand_tracker.detect(
+                    frame_bgr, now, self.config.gesture.dominant_hand
+                )
             self._hand_selection = (
                 getattr(self._hand_tracker, "selection", None)
                 or self._hand_selection
@@ -567,6 +586,28 @@ class InteractionSession:
                 self.set_toast(f"Hand model unavailable: {exc}", "error", 4.5)
             log.exception("Hand detection failed (backend=%s)", self.config.hand_backend)
             return None
+
+    def _preferred_pose(self) -> str:
+        if self.mode == Mode.SCREEN.value:
+            if self.config.tool == Tool.MOUSE.value:
+                return self.config.gesture.click_pose
+            if self.config.tool == Tool.NAVIGATE.value:
+                return self.config.gesture.nav_pose
+            return self.config.gesture.draw_pose
+        return self.config.gesture.draw_pose
+
+    def _set_hand_sticky(self, sticky: bool) -> None:
+        """Pin the selected hand while the user draws a tracking loop."""
+        sticky = bool(sticky)
+        if sticky == self._hand_sticky:
+            return
+        self._hand_sticky = sticky
+        setter = getattr(self._hand_tracker, "set_sticky", None)
+        if callable(setter):
+            try:
+                setter(sticky)
+            except Exception:
+                log.debug("Could not update sticky hand state", exc_info=True)
 
     def _stabilise_pointer(self, point: Point) -> Point:
         """Reject a one-frame teleport (usually a hand-identity switch)."""
@@ -642,6 +683,7 @@ class InteractionSession:
         self._pointer.visible = True
         tool = self.config.mirror_tool
         if tool == MirrorTool.ANNOTATE.value:
+            self._set_hand_sticky(False)
             self._handle_drawing_pose(raw_pointer, now, space="mirror")
             self._pointer.kind = "pen" if self._pointer.pressed else "crosshair"
             self._pointer.label = "Annotate the feed" if self._pointer.pressed else "Point to annotate"
@@ -661,7 +703,16 @@ class InteractionSession:
         self._last_pinch = pinch
 
         draw_pose = self.config.gesture.draw_pose
-        if self._gesture.stable == draw_pose and now >= self._selection_cooldown_until:
+        if self._pending_track is not None:
+            self._selection = SelectionTelemetry(
+                active=True,
+                points=list(self._pending_track.get("points", [])),
+                progress=1.0,
+                hint="Move your hand away to start tracking",
+                status="locking",
+            )
+            self._selection_requires_release = True
+        elif self._gesture.stable == draw_pose and now >= self._selection_cooldown_until:
             if self._selection_requires_release:
                 self._selection = SelectionTelemetry(
                     active=False,
@@ -670,6 +721,10 @@ class InteractionSession:
                 )
             else:
                 update = self.selection_detector.add(raw_pointer, now)
+                # While the loop is being drawn, pin the hand that started it.
+                # The other hand (for example the one holding the object) must
+                # not take over mid-selection.
+                self._set_hand_sticky(bool(update.points))
                 self._selection = SelectionTelemetry(
                     active=True,
                     points=update.points,
@@ -695,6 +750,7 @@ class InteractionSession:
                         self._complete_selection(finished, frame, now)
                     elif finished.status == "rejected":
                         self.set_toast(finished.hint, "warning", 1.8)
+            self._set_hand_sticky(False)
             self._selection = SelectionTelemetry(
                 active=False,
                 hint="Circle an object with your fingertip",
@@ -706,17 +762,65 @@ class InteractionSession:
             self._pointer.label = "Camera frame unavailable"
 
     def _complete_selection(self, update: SelectionUpdate, frame: np.ndarray | None, now: float) -> None:
+        self._set_hand_sticky(False)
         if update.bbox is None or frame is None or not getattr(frame, "size", 0):
             self.selection_detector.reset()
             self.set_toast("Could not initialise tracking - no frame", "error", 2.2)
             return
-        try:
-            tracker = self.tracker.add_from_region(frame, update.bbox, now=now)
-        except Exception as exc:
-            self.selection_detector.reset()
-            self.set_toast(f"Tracking could not start: {exc}", "warning", 2.5)
-            self._selection = SelectionTelemetry(hint="Object too small - draw a larger loop", status="rejected")
+        # Do not initialize CSRT while the hand is still inside the selection
+        # box: the hand would become part of the appearance model and the marker
+        # would follow the hand out of frame a few seconds later.  Keep the loop
+        # visible and wait for the hand to clear (or a short timeout).
+        self._pending_track = {
+            "bbox": update.bbox,
+            "at": now,
+            "points": list(update.points),
+        }
+        self._selection = SelectionTelemetry(
+            active=True,
+            points=list(update.points),
+            progress=1.0,
+            hint="Move your hand away to start tracking",
+            status="locking",
+        )
+        self._pointer.label = "Move hand away to start tracking"
+        self.selection_detector.reset()
+        self._selection_cooldown_until = now + 1.2
+        self._selection_requires_release = True
+        self.set_toast("Object selected - move your hand away to start tracking", "info", 1.6)
+
+    def _maybe_arm_pending_track(
+        self,
+        frame: np.ndarray | None,
+        hand: HandObservation | None,
+        now: float,
+    ) -> None:
+        pending = self._pending_track
+        if pending is None:
             return
+        if self.mode != Mode.MIRROR.value or self.config.mirror_tool != MirrorTool.TRACK.value:
+            self._pending_track = None
+            return
+        if frame is None or not getattr(frame, "size", 0):
+            return
+        pointer = self.mapper.pointer(hand, self._gesture) if hand is not None else None
+        bbox = pending["bbox"]
+        hand_clear = pointer is None or not bbox.padded(0.06).contains(pointer)
+        timed_out = now - float(pending["at"]) >= 1.0
+        if not hand_clear and not timed_out:
+            return
+        try:
+            tracker = self.tracker.add_from_region(frame, bbox, now=now)
+        except Exception as exc:
+            self._pending_track = None
+            self.set_toast(f"Tracking could not start: {exc}", "warning", 2.5)
+            self._selection = SelectionTelemetry(
+                active=False,
+                hint="Object too small - draw a larger loop",
+                status="rejected",
+            )
+            return
+        self._pending_track = None
         self._emit("track_added", object_id=tracker.id, bbox=tracker.bbox.as_list())
         self.set_toast(f"{tracker.label} locked - tracking", "success", 2.0)
         self._selection = SelectionTelemetry(
@@ -726,7 +830,6 @@ class InteractionSession:
             hint=f"{tracker.label} locked",
             status="acquired",
         )
-        self.selection_detector.reset()
         self._selection_cooldown_until = now + 1.0
         self._selection_requires_release = True
         self._pointer.label = f"Tracking {tracker.label}"

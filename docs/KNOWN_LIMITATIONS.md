@@ -65,7 +65,7 @@ For interaction, the defensible design is to use *relative* z for a deliberate �
 - **Maximum markers.** Five by default; more would increase CPU and UI clutter.
 - **No re-identification after loss.** If the object returns after the timeout, the user must draw a new selection.
 - **No semantic object detector.** It does not identify “cup” or “phone”; the label is “Object N”. A detector/segmentation model could tighten the initial box and provide labels.
-- **Hand overlap at acquisition.** Selection uses the frame at completion; a hand overlapping the object can contaminate the initial appearance model. In practice the loop/inset excludes most of the hand.
+- **Hand overlap at acquisition.** Selection now pins the looping hand and waits for it to clear the selected box (or 1 s) before initialising CSRT, so the hand is less likely to contaminate the appearance model. If the hand stays over the object for the whole timeout, some contamination is still possible.
 
 ---
 

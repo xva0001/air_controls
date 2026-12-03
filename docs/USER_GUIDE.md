@@ -68,7 +68,7 @@ python run_web.py --open
 ### Mirror Mode
 
 - **Annotate**: draw directly over the camera feed. Annotations stay aligned with the video.
-- **Track**: draw a loop around an object, hold to select, then move the object and watch the marker follow. Occlusion is handled; leaving the frame stops tracking.
+- **Track**: draw a loop around an object and hold. The hand that drew the loop is pinned; after the loop closes, move that hand away so the tracker can learn the object cleanly. Then move the object and watch the marker follow. Occlusion is handled; leaving the frame stops tracking.
 
 ---
 

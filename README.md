@@ -30,7 +30,7 @@ AirCanvas is a complete, local-first gesture interaction studio. It turns a webc
 | Screen navigation | Open-palm swipe up/down/left/right + three-finger swipe previous/next page; pose stability, arm hold, cooldown and single-fire per swipe |
 | Mouse control | One Euro–smoothed air pointer, pinch drag, two-finger right-click, click ripples and native OS control behind explicit consent |
 | Mirror annotation | Live camera feed with annotations kept in the video coordinate system; separate mirror drawing surface |
-| Object selection/tracking | Fingertip loop detector, hold-to-lock, CSRT tracker with appearance guard, template recovery after occlusion, confirmed out-of-view termination, pinch/UI removal |
+| Object selection/tracking | Fingertip loop detector, hand-pinned selection, hand-away CSRT init, appearance/scale/centre drift guards, template recovery after occlusion, confirmed out-of-view termination, pinch/UI removal |
 | Desktop UI | PySide6 native studio shell, frameless window, toolbar, inspector, six-pose visual guide, gesture-input master switch, hand-lock and mouse-guide feedback, onboarding, keyboard shortcuts, transparent overlay |
 | Web UI | FastAPI + WebSocket + Vue 3 (vendored runtime + `htm`, no build step), browser camera capture, responsive canvas renderer, in-browser controls |
 | Hand model choice | Bundled MediaPipe; optional RTMPose-Hand (`rtmlib`) and custom 21-keypoint YOLO Pose (`.pt`) with readiness/error reporting |
@@ -148,7 +148,7 @@ python -m pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```
 
-The repository contains **66 automated tests** covering recognition, mapping, camera and hand-model backend selection, navigation safety, multi-hand locks, click re-arm, gesture-input gating, undo/redo, tracking recovery, the shared session, the FastAPI WebSocket (including frame acknowledgement) and a desktop render smoke test. The screenshot scripts use Playwright; an existing Chrome with `--remote-debugging-port` can be used via `--cdp` instead.
+The repository contains **68 automated tests** covering recognition, mapping, camera and hand-model backend selection, navigation safety, multi-hand locks, click re-arm, gesture-input gating, undo/redo, tracking recovery, the shared session, the FastAPI WebSocket (including frame acknowledgement) and a desktop render smoke test. The screenshot scripts use Playwright; an existing Chrome with `--remote-debugging-port` can be used via `--cdp` instead.
 
 ---
 
@@ -262,7 +262,7 @@ aircanvas/
 └── web/               FastAPI service + Vue/htm static interface
     └── static/        index.html · app.js bootstrap · vendor/vue+htm · src/{core,services,render,ui} · styles/
 aircanvas/assets/hand_landmarker.task
-tests/                 66 automated tests
+tests/                 68 automated tests
 docs/                  architecture, gesture map, comparison, testing, screenshots
 scripts/               screenshots, diagram, model download
 ```
@@ -290,14 +290,14 @@ See [PROJECT_STRUCTURE.md](docs/PROJECT_STRUCTURE.md) for a file-by-file descrip
 
 ## 6. Testing and environment evidence
 
-This build was created and verified on Windows 11. The **full 66-test suite runs with the global Python 3.15.1** (PySide6 6.12, OpenCV 5.0, MediaPipe 1.2); screenshots and earlier benchmarks used the same codebase. The coding-agent sandbox blocks camera device access, so the final camera run was executed unconfined.
+This build was created and verified on Windows 11. The **full 68-test suite runs with the global Python 3.15.1** (PySide6 6.12, OpenCV 5.0, MediaPipe 1.2); screenshots and earlier benchmarks used the same codebase. The coding-agent sandbox blocks camera device access, so the final camera run was executed unconfined.
 
 1. Global Python 3.15.1 + real webcam: **MSMF**, 1280×720, **103 frames in ~4 s (31.5 FPS)**, **17.3 ms** recognition, no `recognition_error`.
 2. The MediaPipe hand landmarker was also run on a real hand photograph (960×640): one hand detected, 21 landmarks, `open_palm`; mean **15.8 ms** per frame (p95 17.2 ms) on CPU.
 3. Both interfaces were rendered with the deterministic simulated feed, which uses the same session, drawing engine and tracker.
 4. The browser camera transport was exercised with a synthetic `MediaStream` to verify permission, capture, JPEG transport and state flow.
 
-All 66 automated tests pass with global Python 3.15.1. See [TESTING.md](docs/TESTING.md) for exact commands and the manual acceptance checklist.
+All 68 automated tests pass with global Python 3.15.1. See [TESTING.md](docs/TESTING.md) for exact commands and the manual acceptance checklist.
 
 ---
 

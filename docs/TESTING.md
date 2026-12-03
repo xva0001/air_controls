@@ -9,13 +9,13 @@ This document defines how AirCanvas was verified and how to reproduce the checks
 | Item | Value |
 | --- | --- |
 | OS | Windows 11 (build environment) |
-| Python | **global 3.15.1** for the full 66-test suite and final camera run |
+| Python | **global 3.15.1** for the full 68-test suite and final camera run |
 | Desktop | PySide6 6.12.0, Qt offscreen for screenshots |
 | Vision | MediaPipe Tasks 1.2.0, OpenCV 5.0.0 (contrib, CSRT) |
 | Web | FastAPI 0.162, Uvicorn 0.54, Chromium 156 |
 | Display | 1480×920 desktop/web, 390×844 responsive |
 | Camera | Physical webcam present; the agent sandbox blocked device access. Validated unconfined with global Python 3.15.1 (MSMF 1280×720). Simulated feed + real hand image + synthetic MediaStream also used. |
-| Automated suite | 66 tests, all passing |
+| Automated suite | 68 tests, all passing |
 
 The configuration file and caches for tests are redirected to `.cache/` so tests do not modify a user's real profile.
 
@@ -41,7 +41,7 @@ Do **not** run plain `pytest` from the repository root in a constrained sandbox 
 Expected result:
 
 ```
-66 passed
+68 passed
 ```
 
 ### 2.2 Test inventory
@@ -56,7 +56,7 @@ Expected result:
 | `tests/test_tracking.py` | 5 | Moving object tracking, occlusion + recovery, out-of-view termination, manual removal, maximum markers |
 | `tests/test_session.py` | 12 | Screen draw through shared session, shape correction on/off, custom draw pose, mouse events, navigation action, mirror tracking, mirror annotations preserved per surface, safe no-hand state, gesture-input gate with mouse fallback, mouse rejection while gestures are available, draw-start settle |
 | `tests/test_web.py` | 4 | Health/index, WebSocket manual drawing into shared engine, demo seek produces tracking, gesture-input gate + frame acknowledgement |
-| `tests/test_hand_selection.py` | 5 | Two-hand lock under score swaps, confirmed switching, dominant-hand preference, brief dropout grace, relabelled single hand |
+| `tests/test_hand_selection.py` | 7 | Two-hand lock under score swaps, confirmed switching, dominant-hand preference, brief dropout grace, relabelled single hand, sticky selection lock, preferred pointing hand |
 | `tests/test_desktop_smoke.py` | 1 | Creates the PySide6 window offscreen, renders mirror + screen demos, grabs both, closes cleanly |
 
 `tests/test_curr_cam.py` is the user's manual OpenCV preview window. It is preserved but listed in `tests/conftest.py`'s `collect_ignore`, so pytest does not launch a blocking GUI loop.
@@ -282,7 +282,7 @@ These are indicative single-machine measurements, not a benchmark across hardwar
 
 **Pass criteria used here**
 
-- All 66 automated tests pass.
+- All 68 automated tests pass.
 - Both interfaces render the screen and mirror demos without JavaScript/Qt exceptions.
 - Shared-core tests prove drawing/tracking are not duplicated.
 - No OS control is reachable from a browser session.

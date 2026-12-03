@@ -254,9 +254,9 @@ The loop selection detector reuses the same geometric primitives but a different
                  [ lost ]               [ out_of_view ]
 ```
 
-- **Initialise:** selection bbox is inset and initialised into CSRT. Appearance is stored as an HSV histogram and a zero-normalised grayscale template.
+- **Initialise:** the looping hand is pinned during selection; after the loop closes the session waits for that hand to leave the box (or 1 s) before initialising CSRT, so the hand is less likely to enter the appearance model. The selection bbox is inset; appearance is stored as an HSV histogram and a zero-normalised grayscale template.
 - **Track:** CSRT proposes a box. The candidate must maintain appearance similarity and plausible motion continuity.
-- **Guard:** a uniform hand/lens-cap occluder can make CSRT confident; the appearance correlation gate rejects that and triggers recovery.
+- **Guard:** a uniform hand/lens-cap occluder can make CSRT confident; the appearance correlation gate rejects that and triggers recovery. A per-frame scale ratio and centre-step guard rejects a box that grows/jumps onto a hand or the background, and the reference appearance is refreshed only on confident frames.
 - **Recover:** a local template search around the predicted/velocity-shifted location can reinitialise CSRT after a short occlusion. Recovery must also pass appearance validation.
 - **Occluded:** after repeated misses the marker is amber and the engine keeps searching for a bounded timeout.
 - **Out of view:** if the failed tracker remains at the frame edge for several consecutive frames, the object is confirmed to have left; tracking stops and the UI states “left camera view”.
